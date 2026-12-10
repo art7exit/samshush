@@ -90,6 +90,220 @@ and device identifiers.
 | `restore` | Remove recorded runtime masks/overlays and restart units that were previously active. Requires startup removal first when installed. |
 | `apps restore` | Remove recorded startup guards, restore app flags and restart previously running apps. |
 
+### CU6979-specific controls
+
+The separate adaptation in `tools/cu6979.py` is pinned to
+`GU43CU6979UXZG`, build `T-KSU2ECDEUC-0090-REL-202605141703`, `armv7l`, and
+owner UID:GID `5001:1051`. It does not change the Frame Pro profile. Device
+commands acquire temporary root and fail closed if any target identity differs.
+
+Use `tools/cu6979_frame.py` as the CU6979-only entry point. It defaults to the
+owner's recorded TV and callback addresses, allows those addresses to be
+overridden, and delegates to the existing `frame.py`/`cu6979.py` implementation.
+It permits only local `doctor`/`plan` and the CU6979 audit/control commands. It
+does not expose Frame Pro Home/Launchpad/Art, package removal, or arbitrary shell
+execution. Keep the underlying exact-device checks; changing an IP does not
+change the model/build policy.
+
+```sh
+uv run --project tools tools/cu6979_frame.py --help
+uv run --project tools tools/cu6979_frame.py cu6979-optional-audit
+uv run --project tools tools/cu6979_frame.py cu6979-boot-audit
+uv run --project tools tools/cu6979_frame.py cu6979-boot-probe
+uv run --project tools tools/cu6979_frame.py cu6979-home-route inspect
+uv run --project tools tools/cu6979_frame.py cu6979-home-route candidates
+uv run --project tools tools/cu6979_frame.py cu6979-home-route memory
+uv run --project tools tools/cu6979_frame.py cu6979-privacy-control remote-support status --owner-helper-dir .local/cu6979-owner-helper
+```
+
+`cu6979-home-route inspect` is the read-only first-stage probe for Home routing.
+It checks the model through the TV API, then reads the raw main-operation
+default, typed routing settings, routing-library hashes and setter-symbol
+presence under temporary root. It does not write settings or assign an App ID.
+`candidates` lists enabled registered Tizen widget UI App IDs without launching
+them.
+`memory` reads total/available system RAM plus per-process VmRSS and
+smaps_rollup PSS/private memory for the native main Home app, the Samsung TV
+viewer, and CleanFrame. It never launches or stops those apps; RSS includes
+shared pages while PSS apportions them.
+On 2026-12-01, the owner confirmed Home from Settings and an app opened through
+CleanFrame both brought CleanFrame forward; CleanFrame's Samsung-launcher button
+still worked. After a TV restart, native route status still assigned Home to
+CleanFrame and the owner confirmed the physical Home button opened it. Samsung
+Home took longer to appear on its first manual launch after restart but
+eventually opened; the native HDMI startup and Samsung first-screen settings
+remain intact on that restart. On a later restart, the owner observed CleanFrame
+appear by itself after about 30 seconds. A read-only route query still returned
+CleanFrame as the main operation and `home_appid`, but `startup_appid` and
+`booting_appid_backup` had changed from `org.tizen.tv-viewer` to CleanFrame and
+Auto Start from 0 to 1; `first_screen/type` remained `com.samsung.tv.csfs`.
+The privacy hook does not launch CleanFrame; native app-start state already does
+so after boot. The `query`, `status`, `apply --app-id APP_ID`, `restore` and
+CU6979-only `recover` operations use the CU6979 build/library pins. `apply` accepts
+only an enabled registered Tizen widget UI application whose App ID has the
+matching ten-character package prefix. This transaction was applied to
+CleanFrame; Home-button behavior was owner-confirmed from Settings and an app.
+After the TV later changed startup app IDs and Auto Start, ordinary `restore`
+correctly refused unrelated drift. `recover` accepts only the exact CleanFrame
+state and saved Samsung originals recorded here, then restores the main
+operation, `home_appid`, both startup app IDs and Auto Start; it preserves
+overlay/first-screen settings, journals the restoring phase and verifies native
+readback. On 2026-12-07 it restored `com.samsung.tv.csfs`,
+`org.tizen.tv-viewer` startup/backup and Auto Start 0; `status` passed. The
+journal remains in phase `restored`, and CleanFrame remains installed. No factory
+reset was run.
+The repeat-apply and restore wrappers are `cu6979-home-route-apply.sh` and
+`cu6979-home-route-restore.sh`.
+
+`cu6979-privacy-audit` reads SmartThings/Find app registrations and flags,
+selected service definitions/states, and the two sound-sensing settings.
+`cu6979-optional-audit` checks every profile optional group against live app,
+unit and process state. Both audits are read-only and avoid app launch probes.
+`cu6979-boot-audit` reads the CU6979 AT-HUB unit and candidate startup-script
+metadata, hashes and SMACK labels. It does not install or run a startup hook; the
+existing `startup` control remains pinned to the Frame Pro profile.
+`cu6979-boot-probe` tests the stock gawk/systemd-run path with a temporary
+transient unit and removes its `/run` files and unit on exit; it does not install
+a persistent hook.
+`cu6979-startup install/status/run/remove` is the separate CU6979-specific
+runtime-mask boot hook. The live audit matched the original AT-HUB and
+`parseinfo.sh` hashes; the transient root probe passed. It enrolls only the
+verified current-boot journals for voice, SmartThings, presence,
+screen-recognition, PISA-safe ads/analytics, TV Plus/Health, optional-delivery
+and remote-support. `analytics-context` remains a manual scope because its
+precondition refuses to mask while `ipa.service` is active. It changes no app flags, packages,
+certificates or Home routing. It runs the original Samsung script first, then
+waits up to 45 seconds for the native `GNDg6YeIIf.CleanFrame` app (owner UID
+5001) to report running with a readable PID status file before applying masks.
+This check uses `app_launcher -r`, a PID lookup and `/proc`; it never launches
+CleanFrame. If the app is not ready by the deadline, privacy reapplication
+continues. Run `status` after `install` and `run`; use `remove` to restore the
+original hook and metadata. The first hook revision stopped after six scopes
+because `ipa.service` was active, so optional-delivery and remote-support were
+not reached. The eight-scope revision omitted analytics-context, then completed
+a cold boot on 2026-12-01 from uptime 27.90 to 129.80 seconds. The owner saw
+CleanFrame appear around 60 seconds after restart, overlapping the mask work.
+The latest readiness-wait revision is installed. On its first cold boot, the
+hook began at uptime 25.68 seconds, found the CleanFrame process ready at 35.19
+seconds, began service-mask work at 35.26 seconds, and completed all eight
+scopes by 126.35 seconds. The owner saw the UI around 40 seconds. This verifies
+process readiness before visible Home and cold-boot reapplication. A read-only
+memory snapshot on that boot found `com.samsung.tv.csfs` not running;
+`org.tizen.tv-viewer` used 2,848 kB PSS, and CleanFrame used 72,796 kB PSS /
+115,276 kB RSS / 60,732 kB private. No app was launched or stopped for that
+measurement.
+`analytics-context` remains manual; apply it only when IPA is inactive. Do not
+force-stop IPA; it supports app preloading. Restore controllers refuse before
+changing app flags while either automatic-reapplication hook is installed;
+remove the CU hook first with `cu6979-startup remove` (or use `startup remove`
+for the Frame Pro hook). The `cu6979-startup.sh` wrapper runs these actions.
+The exact controls are:
+
+```sh
+uv run --project tools tools/frame.py --tv TV_IP --callback-host HOST_IP cu6979-privacy-audit
+uv run --project tools tools/frame.py --tv TV_IP --callback-host HOST_IP cu6979-optional-audit
+uv run --project tools tools/frame.py --tv TV_IP --callback-host HOST_IP cu6979-privacy-control smartthings apply --owner-helper-dir .local/cu6979-owner-helper
+uv run --project tools tools/frame.py --tv TV_IP --callback-host HOST_IP cu6979-privacy-control smartthings status --owner-helper-dir .local/cu6979-owner-helper
+uv run --project tools tools/frame.py --tv TV_IP --callback-host HOST_IP cu6979-privacy-control smartthings restore --owner-helper-dir .local/cu6979-owner-helper
+uv run --project tools tools/cu6979_frame.py --tv TV_IP --callback-host HOST_IP cu6979-startup status
+uv run --project tools tools/cu6979_frame.py --tv TV_IP --callback-host HOST_IP cu6979-startup install
+uv run --project tools tools/cu6979_frame.py --tv TV_IP --callback-host HOST_IP cu6979-startup run
+uv run --project tools tools/cu6979_frame.py --tv TV_IP --callback-host HOST_IP cu6979-startup remove
+uv run --project tools tools/frame.py --tv TV_IP --callback-host HOST_IP cu6979-privacy-control sound-sensor apply --owner-helper-dir .local/cu6979-owner-helper
+uv run --project tools tools/frame.py --tv TV_IP --callback-host HOST_IP cu6979-privacy-control sound-sensor status --owner-helper-dir .local/cu6979-owner-helper
+uv run --project tools tools/frame.py --tv TV_IP --callback-host HOST_IP cu6979-privacy-control sound-sensor restore --owner-helper-dir .local/cu6979-owner-helper
+uv run --project tools tools/frame.py --tv TV_IP --callback-host HOST_IP cu6979-privacy-control presence apply --owner-helper-dir .local/cu6979-owner-helper
+uv run --project tools tools/frame.py --tv TV_IP --callback-host HOST_IP cu6979-privacy-control presence status --owner-helper-dir .local/cu6979-owner-helper
+uv run --project tools tools/frame.py --tv TV_IP --callback-host HOST_IP cu6979-privacy-control presence restore --owner-helper-dir .local/cu6979-owner-helper
+uv run --project tools tools/frame.py --tv TV_IP --callback-host HOST_IP cu6979-privacy-control screen-recognition apply --owner-helper-dir .local/cu6979-owner-helper
+uv run --project tools tools/frame.py --tv TV_IP --callback-host HOST_IP cu6979-privacy-control screen-recognition status --owner-helper-dir .local/cu6979-owner-helper
+uv run --project tools tools/frame.py --tv TV_IP --callback-host HOST_IP cu6979-privacy-control screen-recognition restore --owner-helper-dir .local/cu6979-owner-helper
+uv run --project tools tools/frame.py --tv TV_IP --callback-host HOST_IP cu6979-privacy-control ads-analytics apply --owner-helper-dir .local/cu6979-owner-helper
+uv run --project tools tools/frame.py --tv TV_IP --callback-host HOST_IP cu6979-privacy-control ads-analytics status --owner-helper-dir .local/cu6979-owner-helper
+uv run --project tools tools/frame.py --tv TV_IP --callback-host HOST_IP cu6979-privacy-control ads-analytics restore --owner-helper-dir .local/cu6979-owner-helper
+uv run --project tools tools/frame.py --tv TV_IP --callback-host HOST_IP cu6979-privacy-control tv-entertainment apply --owner-helper-dir .local/cu6979-owner-helper
+uv run --project tools tools/frame.py --tv TV_IP --callback-host HOST_IP cu6979-privacy-control tv-entertainment status --owner-helper-dir .local/cu6979-owner-helper
+uv run --project tools tools/frame.py --tv TV_IP --callback-host HOST_IP cu6979-privacy-control tv-entertainment restore --owner-helper-dir .local/cu6979-owner-helper
+uv run --project tools tools/frame.py --tv TV_IP --callback-host HOST_IP cu6979-privacy-control gaming-backend apply --owner-helper-dir .local/cu6979-owner-helper
+uv run --project tools tools/frame.py --tv TV_IP --callback-host HOST_IP cu6979-privacy-control gaming-backend status --owner-helper-dir .local/cu6979-owner-helper
+uv run --project tools tools/frame.py --tv TV_IP --callback-host HOST_IP cu6979-privacy-control gaming-backend restore --owner-helper-dir .local/cu6979-owner-helper
+uv run --project tools tools/frame.py --tv TV_IP --callback-host HOST_IP cu6979-privacy-control analytics-context apply --owner-helper-dir .local/cu6979-owner-helper
+uv run --project tools tools/frame.py --tv TV_IP --callback-host HOST_IP cu6979-privacy-control analytics-context status --owner-helper-dir .local/cu6979-owner-helper
+uv run --project tools tools/frame.py --tv TV_IP --callback-host HOST_IP cu6979-privacy-control analytics-context restore --owner-helper-dir .local/cu6979-owner-helper
+uv run --project tools tools/frame.py --tv TV_IP --callback-host HOST_IP cu6979-privacy-control optional-delivery apply --owner-helper-dir .local/cu6979-owner-helper
+uv run --project tools tools/frame.py --tv TV_IP --callback-host HOST_IP cu6979-privacy-control optional-delivery status --owner-helper-dir .local/cu6979-owner-helper
+uv run --project tools tools/frame.py --tv TV_IP --callback-host HOST_IP cu6979-privacy-control optional-delivery restore --owner-helper-dir .local/cu6979-owner-helper
+uv run --project tools tools/frame.py --tv TV_IP --callback-host HOST_IP cu6979-privacy-control remote-support apply --owner-helper-dir .local/cu6979-owner-helper
+uv run --project tools tools/frame.py --tv TV_IP --callback-host HOST_IP cu6979-privacy-control remote-support status --owner-helper-dir .local/cu6979-owner-helper
+uv run --project tools tools/frame.py --tv TV_IP --callback-host HOST_IP cu6979-privacy-control remote-support restore --owner-helper-dir .local/cu6979-owner-helper
+```
+
+The `smartthings` group disables the seven audited SmartThings/Find background
+apps and masks only the three IoT-hub units for the current boot. The separate
+visible `com.samsung.tv.SmartThingsApp` remains enabled. The shared
+`com.samsung.tv.tvsensor-iot-service` remains enabled for sensor integrations
+such as light sync. `sound-sensor` disables only the `ambient-sound` app; it
+does not write the native sound settings. Each app group has a persistent
+owner-home journal; SmartThings runtime masks use `/run` and clear at reboot.
+`presence` masks the seven audited Wi-Fi/user-presence units for the current
+boot; it has no app flags. Networking stays available, while presence-driven
+power and wake behavior can be lost. The two native sound settings were already
+off on the audited TV; `sound-sensor` changes only the `ambient-sound` app flag.
+`screen-recognition` masks only the loaded `contents-recognition-service.service`
+and refuses apply/status if the related `contents-ui-detector-service.service`
+is no longer absent. Keep `canalysis-service.service` and iACR enabled. Runtime
+masks use `/run` and clear at reboot. `ads-analytics` disables the audited
+adagent, targeted-ad and CoBA ad apps, and masks the media-analytics,
+device-tracker and selected diagnostic-reporting units. On the CU6979 build,
+live audit mapped `adagent-service.service` to the PISA package's shared daemon;
+preserve that unit and exclude it from CU6979 masks. The app flag remains
+disabled while the PISA-owned daemon stays available. Consent, content analysis,
+iACR and manual updates also remain available. No package is removed. The
+updated CU6979 startup hook is installed and its same-boot run/status passed.
+The earlier nine-scope hook on the 2026-12-01 reboot reapplied six scopes, then
+stopped at the active IPA preloader; later scopes were not reached. A reboot
+with the updated eight-scope hook remains unverified.
+`cu6979-privacy-apply.sh GROUP` and
+`cu6979-privacy-restore.sh GROUP` cover the combined app/service controls.
+`cu6979-privacy-reapply.sh [GROUP|all]` reapplies only previously selected
+current-boot service masks after restart, after verifying saved app flags. Its
+`all` set omits analytics-context, which remains manual because IPA can be
+active at boot.
+`cu6979-privacy-runtime-restore.sh [GROUP|all]` restores only those runtime
+masks and leaves app flags alone. These wrappers do not install or remove the
+startup hook.
+The
+`tv-entertainment` group disables the audited TV Plus and Gaming Hub frontends,
+the registered Health service app, and masks its five startup units. It refuses
+to apply if the separately listed Samsung Health UI appears. Shared TV Plus
+broadcast/channel services and Gaming Hub backend support remain enabled. This
+removes TV Plus, Gaming Hub and Samsung Health app access. The narrower
+`tv-plus-health` group applies the TV Plus and Health controls without disabling
+the Gaming Hub frontend. Test ordinary HDMI, streaming playback and navigation
+afterward. No package is removed. The `analytics-context` control masks the
+context-aware service/path and data logger, checks that `ipa.service` is inactive
+before applying, allows up to 20 seconds for shutdown, and verifies
+`/usr/bin/data-service` is absent. It does not uninstall the context-aware
+package. App preloading through IPA is unavailable; other app launches remain
+supported. No package is removed. The
+`optional-delivery` group disables the three audited Tizen app sync/update helper
+flags and masks the background-delivery path and service for this boot. It checks
+`/usr/bin/was_background_update` is absent; manual app and firmware updates remain
+available. No package is removed. The
+`gaming-backend` group separately disables `ghdaemon` and `ghservice`, and masks
+the daemon's two startup units. This can stop Gaming Hub backend features. It is
+expected to leave HDMI Game Mode, Game Bar, ALLM/VRR and controller support
+available, but verify those on the owner's connected gaming devices after apply.
+No package is removed. The
+SmartThings convenience wrappers are `cu6979-smartthings-apply.sh` and
+`cu6979-smartthings-restore.sh`; the voice wrappers are
+`cu6979-voice-control-apply.sh` and `cu6979-voice-control-restore.sh`, delegating
+to `cu6979-voice-control.sh`. `cu6979-voice-control.sh reapply` and
+`runtime-restore` affect only this boot's voice service masks.
+
+The Frame Pro README's Art Mode checks do not apply to this Crystal UHD CU6979.
+Do not test or modify Frame-only Art behavior on this model.
+
 For an authorized, compatible voice shutdown: inspect → audit → save pre-state →
 `apps apply` → `guards-apply` → `apply --scope voice` → `apps verify` → `status` →
 `voice-audit`. On another build, test native disable/readback/restore on one suitable

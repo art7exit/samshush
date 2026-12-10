@@ -211,6 +211,110 @@ def main():
         help="Acquire temporary root; inspect voice processes and capture metadata without recording audio",
     )
     sub.add_parser(
+        "cu6979-audit",
+        help="Exact CU6979 build audit of voice app flags and units; read-only",
+    )
+    sub.add_parser(
+        "cu6979-service-audit",
+        help="Read-only audit of the CU6979 voice app activation path and dependencies",
+    )
+    sub.add_parser(
+        "cu6979-privacy-audit",
+        help="Read-only CU6979 SmartThings and sound-sensing app/service/settings audit",
+    )
+    sub.add_parser(
+        "cu6979-optional-audit",
+        help="Read-only CU6979 inventory of optional app/service groups",
+    )
+    sub.add_parser(
+        "cu6979-boot-audit",
+        help="Read-only CU6979 boot-path metadata audit; does not install a hook",
+    )
+    sub.add_parser(
+        "cu6979-boot-probe",
+        help="Temporary CU6979 root-interpreter probe through a transient systemd unit",
+    )
+    cu_startup = sub.add_parser(
+        "cu6979-startup",
+        help="Install, inspect, run or remove CU6979 runtime-mask reapplication at boot",
+    )
+    cu_startup.add_argument(
+        "operation", choices=("install", "status", "run", "remove")
+    )
+    cu_pilot = sub.add_parser(
+        "cu6979-voice-pilot",
+        help="Single-app reversible pilot for the exact CU6979 firmware",
+    )
+    cu_pilot.add_argument("operation", choices=("apply", "status", "restore"))
+    cu_pilot.add_argument(
+        "--owner-helper-dir",
+        type=Path,
+        required=True,
+        help="Private CU6979 owner helper built by tools/cu6979_ownerexec.py",
+    )
+    cu_control = sub.add_parser(
+        "cu6979-voice-control",
+        help="Disable registered CU6979 voice apps and mask their launch units",
+    )
+    cu_control.add_argument("operation", choices=("apply", "reapply", "status", "runtime-restore", "restore"))
+    cu_control.add_argument(
+        "--owner-helper-dir",
+        type=Path,
+        required=True,
+        help="Private CU6979 owner helper built by tools/cu6979_ownerexec.py",
+    )
+    cu_privacy = sub.add_parser(
+        "cu6979-privacy-control",
+        help="Apply reversible CU6979 privacy app/service controls",
+    )
+    cu_privacy.add_argument(
+        "group",
+        choices=(
+            "smartthings",
+            "sound-sensor",
+            "presence",
+            "screen-recognition",
+            "ads-analytics",
+            "tv-entertainment",
+            "tv-plus-health",
+            "analytics-context",
+            "optional-delivery",
+            "remote-support",
+            "gaming-backend",
+        ),
+    )
+    cu_privacy.add_argument(
+        "operation", choices=("apply", "reapply", "status", "runtime-restore", "restore")
+    )
+    cu_privacy.add_argument(
+        "--owner-helper-dir",
+        type=Path,
+        required=True,
+        help="Private CU6979 owner helper built by tools/cu6979_ownerexec.py",
+    )
+    cu_cert = sub.add_parser(
+        "cu6979-cert-control",
+        help="Apply, verify or restore CU6979 certificate overlays after exact-file checks",
+    )
+    cu_cert.add_argument("operation", choices=("apply", "status", "restore"))
+    cu_auto = sub.add_parser(
+        "cu6979-auto-update",
+        help="Read, disable or restore CU6979 native automatic firmware updates",
+    )
+    cu_auto.add_argument("operation", choices=("status", "disable", "restore"))
+    cu_home_route = sub.add_parser(
+        "cu6979-home-route",
+        help="Inspect, assign, restore or recover the CU6979 native Home app",
+    )
+    cu_home_route.add_argument(
+        "operation",
+        choices=("inspect", "candidates", "memory", "query", "apply", "status", "restore", "recover"),
+    )
+    cu_home_route.add_argument(
+        "--app-id",
+        help="Enabled registered Tizen widget App ID; required only for apply",
+    )
+    sub.add_parser(
         "debloat-audit", help="Read optional-app, telemetry and detector dependencies"
     )
     sub.add_parser(
@@ -398,6 +502,9 @@ def main():
             )
         if args.operation != "install" and args.startup_only:
             parser.error("--startup-only is only valid with home install")
+    if args.action == "cu6979-home-route":
+        if (args.operation == "apply") != (args.app_id is not None):
+            parser.error("--app-id is required only with cu6979-home-route apply")
     if args.action == "plan":
         print(json.dumps(policy(), indent=2))
         return 0
@@ -531,6 +638,106 @@ def main():
                     client.push(path, stage / path.name)
         elif args.action == "voice-audit":
             script = device_scripts.VOICE_AUDIT
+        elif args.action in (
+            "cu6979-audit",
+            "cu6979-service-audit",
+            "cu6979-privacy-audit",
+            "cu6979-optional-audit",
+            "cu6979-boot-audit",
+            "cu6979-boot-probe",
+        ):
+            import cu6979
+
+            script = cu6979.render(
+                args.action, None, policy(), ASSETS / "payloads"
+            )
+        elif args.action == "cu6979-voice-pilot":
+            import cu6979
+
+            script = cu6979.render(
+                args.action, args.operation, policy(), args.owner_helper_dir
+            )
+        elif args.action == "cu6979-voice-control":
+            import cu6979
+
+            voice_script = cu6979.render_voice(
+                args.operation, policy(), args.owner_helper_dir
+            )
+            client.connect()
+            client.require_device()
+            result = client.capture(f"mkdir {stage}")
+            if "\n[exit:0]" not in result.output:
+                raise ValueError("Cannot create CU6979 voice-control staging directory")
+            staged = True
+            with tempfile.TemporaryDirectory(prefix="samshush-cu6979-voice-") as directory:
+                path = Path(directory) / "voice-control.sh"
+                path.write_text(voice_script)
+                client.push(path, stage / path.name)
+            script = f"cat {shlex.quote(str(stage / 'voice-control.sh'))} | /bin/bash"
+        elif args.action == "cu6979-privacy-control":
+            import cu6979
+
+            script = cu6979.render_privacy_control(
+                args.operation,
+                args.group,
+                policy(),
+                args.owner_helper_dir,
+            )
+            client.connect()
+            client.require_device()
+            result = client.capture(f"mkdir {stage}")
+            if "\n[exit:0]" not in result.output:
+                raise ValueError("Cannot create CU6979 privacy-control staging directory")
+            staged = True
+            with tempfile.TemporaryDirectory(prefix="samshush-cu6979-privacy-") as directory:
+                path = Path(directory) / "privacy-control.sh"
+                path.write_text(script)
+                client.push(path, stage / path.name)
+            script = f"cat {shlex.quote(str(stage / 'privacy-control.sh'))} | /bin/bash"
+        elif args.action == "cu6979-startup":
+            import cu6979_startup
+
+            package = (
+                cu6979_startup.bundle(policy())
+                if args.operation == "install"
+                else b""
+            )
+            script = cu6979_startup.control(
+                args.operation, hashlib.sha256(package).hexdigest()
+            )
+            if args.operation == "install":
+                client.connect()
+                client.require_device()
+                result = client.capture(f"mkdir {stage}")
+                if "\n[exit:0]" not in result.output:
+                    raise ValueError("Cannot create CU6979 startup staging directory")
+                staged = True
+                with tempfile.TemporaryDirectory(
+                    prefix="samshush-cu6979-startup-"
+                ) as directory:
+                    path = Path(directory) / "startup.tar.gz"
+                    path.write_bytes(package)
+                    client.push(path, stage / path.name)
+        elif args.action == "cu6979-cert-control":
+            import cu6979
+
+            p = policy()
+            cert_assets = ASSETS / "certificates"
+            script = cu6979.render_certificate_control(args.operation, p, cert_assets)
+            client.connect()
+            client.require_device()
+            result = client.capture(f"mkdir {stage}")
+            if "\n[exit:0]" not in result.output:
+                raise ValueError("Cannot create CU6979 certificate staging directory")
+            staged = True
+            if args.operation == "apply":
+                for cert in p["certificates"]:
+                    client.push(cert_assets / cert["file"], stage / cert["file"])
+            with tempfile.TemporaryDirectory(prefix="samshush-cu6979-certificates-") as directory:
+                path = Path(directory) / "certificate-control.sh"
+                path.write_text(script)
+                client.push(path, stage / path.name)
+            script = f"cat {shlex.quote(str(stage / 'certificate-control.sh'))} | /bin/bash"
         elif args.action == "service-audit":
             script = render_service_audit()
         elif args.action == "debloat-audit":
@@ -547,6 +754,26 @@ def main():
             script = device_scripts.AUTO_UPDATE.replace(
                 "@@BUILD@@", policy()["build"]
             ).replace("@@MODE@@", args.operation)
+        elif args.action == "cu6979-auto-update":
+            import cu6979
+
+            script = cu6979.render_auto_update(args.operation, policy())
+        elif args.action == "cu6979-home-route":
+            import cu6979_home_routing
+
+            cu6979_home_routing.verify_model(args.tv)
+            if args.operation == "candidates":
+                script = cu6979_home_routing.render_candidates()
+            elif args.operation == "memory":
+                script = cu6979_home_routing.render_memory_probe()
+            elif args.operation == "inspect":
+                artifacts = cu6979_home_routing.build_helper()
+                script = cu6979_home_routing.render_probe(artifacts)
+            else:
+                artifacts = cu6979_home_routing.build_routing_helper()
+                script = cu6979_home_routing.render_control(
+                    args.operation, artifacts, args.app_id
+                )
         elif args.action == "home":
             script = home.render(args.operation, policy())
         elif args.action == "services":
@@ -602,6 +829,22 @@ def main():
             print(command.get("stdout", ""), end="")
             print(command.get("stderr", ""), end="", file=sys.stderr)
         check_result(result)
+        if args.action == "cu6979-home-route":
+            import cu6979_home_routing
+
+            output = "\n".join(
+                command.get("stdout", "") for command in result.get("commands", [])
+            )
+            if args.operation == "candidates":
+                evidence["home_candidates"] = cu6979_home_routing.parse_candidates(output)
+            elif args.operation == "memory":
+                evidence["memory"] = cu6979_home_routing.parse_memory(output)
+            elif args.operation == "inspect":
+                evidence["home_route"] = cu6979_home_routing.parse_result(output)
+            else:
+                evidence["home_route"] = cu6979_home_routing.parse_control_result(
+                    output, args.operation
+                )
         evidence["completed"] = True
     except Exception as error:
         evidence["error"] = str(error)

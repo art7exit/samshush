@@ -426,6 +426,7 @@ APP_CONTROL = r"""MODE=@@MODE@@
 STATE=/opt/usr/home/owner/share/frame-voice-apps-v2
 LOCK=$STATE.lock
 DB=/opt/dbspace/.pkgmgr_parser.db
+PISA_SHARED_PROCESS_PATH=''
 fail() { echo "ERROR: $*" >&2; exit 1; }
 [[ $(id -u) == 0 && $(stat -c %u /opt/usr/home/owner) == 5001 ]] || fail 'Unexpected identity'
 grep -Fxq 'BUILD_ID=T-RSMFAKUC-0090-REL-202607141953' /etc/os-release || fail 'Unexpected firmware'
@@ -475,7 +476,11 @@ verify_absent() {
   [[ ${proc##*/} =~ ^[0-9]+$ ]] || continue
   exe=$(readlink "$proc/exe" 2>/dev/null) || continue
   if grep -Fxq -- "$exe" "$stage/expected-paths"; then
-   echo "SURVIVING PROCESS ${proc##*/} $exe"; found=1
+   if [[ -n $PISA_SHARED_PROCESS_PATH && $exe == "$PISA_SHARED_PROCESS_PATH" && $(systemctl show adagent-service.service -p MainPID --value) == "${proc##*/}" ]] && grep -Fxq "ExecStart=$PISA_SHARED_PROCESS_PATH" /usr/lib/systemd/system/adagent-service.service; then
+    echo "PRESERVED PISA SHARED PROCESS ${proc##*/} $exe"
+   else
+    echo "SURVIVING PROCESS ${proc##*/} $exe"; found=1
+   fi
   elif managed_runtime "$exe"; then
    while IFS= read -r -d '' argument; do
     if grep -Fxq -- "$argument" "$stage/expected-paths"; then echo "SURVIVING MANAGED APP ${proc##*/} $argument"; found=1; fi

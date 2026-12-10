@@ -116,6 +116,97 @@ journal. `service-audit` reads current services, app registrations and process
 identities without launching apps or capturing media. For groups with native
 helper checks, apply rolls back if a helper survives the manager shutdown.
 
+Those live results are for the listed Frame Pro configuration; they do not
+establish compatibility with another model. A separate exact-build path now
+audits and controls SmartThings/Find integrations, the ambient-sound app,
+Wi-Fi/user-presence services, screen recognition and selected ad/reporting
+components on the Samsung GU43CU6979UXZG running build
+`T-KSU2ECDEUC-0090-REL-202605141703`. It leaves the visible SmartThings app and
+shared sensor mediator enabled. The two native sound-sensing settings were
+already off on that TV. Dedicated voice and SmartThings apply/restore scripts
+and generic privacy apply/restore scripts are in the repository root. The
+CU6979-only CLI is `tools/cu6979_frame.py`. Its
+`cu6979-home-route inspect` command reads the native Home route, related
+settings, routing-library hashes and setter-symbol presence; `candidates` lists
+enabled registered Tizen widget UI App IDs without launching them. The
+journaled CU6979 route helper assigned Home to `GNDg6YeIIf.CleanFrame`; the
+owner confirmed Home behavior from Settings and an app, including the Samsung
+launcher button. Later, native startup IDs changed to CleanFrame and Auto Start
+became 1. The ordinary restore correctly refused this drift. A CU6979-only
+`recover` action was added, pinned to the exact observed CleanFrame state and
+saved Samsung receipt. On 2026-12-07 it restored the Samsung Home operation and
+`home_appid`, `org.tizen.tv-viewer` startup/backup IDs, and Auto Start 0 while
+preserving overlay and first-screen settings. Native `status` passed; the
+recovery journal is retained as `restored`, and CleanFrame remains installed.
+No factory reset was run. The privacy hook does not launch CleanFrame. The
+`memory` operation reports RSS, PSS and private memory without launching or
+stopping apps. Use `./cu6979-home-route-restore.sh` for the normal saved restore;
+`./cu6979-home-route-apply.sh` repeats the CleanFrame assignment.
+
+Runtime service masks clear on reboot. The first hook revision stopped after six
+scopes because `ipa.service` was active; it did not mask analytics-context or
+reach optional-delivery and remote-support. The current eight-scope hook omits
+analytics-context, which remains manual; apply that group only when IPA is
+inactive. Do not force-stop IPA; it supports app preloading. The eight-scope
+revision completed a cold boot on 2026-12-01, beginning at uptime 27.90s and
+finishing at 129.80s. The owner observed CleanFrame appear around 60s after
+restart while that revision was applying masks. The installed hook now waits up
+to 45s for the already started `GNDg6YeIIf.CleanFrame` process (native app
+state, UID/PID and `/proc` status); it never launches CleanFrame or changes
+Home/HDMI settings. On the first cold boot with this wait revision, the hook
+began at uptime 25.68s, found CleanFrame's process ready at 35.19s, and started
+service-mask work at 35.26s. The owner saw the UI around 40s; all eight scopes
+completed by uptime 126.35s. This confirms process readiness before the visible
+Home screen and successful cold-boot reapplication. Use `./cu6979-startup.sh remove` to
+restore Samsung's original startup script; current runtime masks remain until
+separately restored or the next reboot. For manual post-reboot reapply, use
+`./cu6979-privacy-reapply.sh all`; to restore only runtime masks, use
+`./cu6979-privacy-runtime-restore.sh all`. Privacy restore commands refuse
+before changing app flags while automatic reapplication is installed; remove
+the hook first with `./cu6979-startup.sh remove`.
+
+screen-recognition control masks only the installed recognition service and
+keeps content analysis/iACR enabled. The ad/reporting control disables three
+selected ad apps and masks the audited analytics and diagnostic units while
+preserving PISA, consent and manual updates. The live CU6979 audit maps
+`adagent-service.service` to the PISA package's shared daemon, so that unit must
+remain active and is excluded from CU6979 runtime masks. The `tv-plus-health` control
+disables selected TV Plus apps and the registered Health service app, then masks
+five Health startup paths; shared TV Plus broadcast and channel services remain
+enabled. The broader `tv-entertainment` scope also disables Gaming Hub frontends.
+Its audit found the separate Samsung Health UI unregistered. See
+[AGENTS.md](AGENTS.md#cu6979-specific-controls) for commands, journals,
+recovery and reboot limits.
+
+The CU6979 `remote-support` group has also been applied and verified for this
+boot. It masks Remote Management, Easy Support and Shop Care services; the live
+audit found all three inactive and their helper processes absent before apply.
+Maintenance Mode backup/restore and the owner SDB path remain available. Check
+Settings, ordinary remote navigation and playback on the TV. To restore the
+original service states, run `./cu6979-privacy-restore.sh remote-support`.
+The matching apply command is `./cu6979-privacy-apply.sh remote-support`.
+
+The `gaming-backend` control is separate from the Gaming Hub frontend. It
+disables `ghdaemon`/`ghservice` and masks the daemon's two startup units. It may
+remove Gaming Hub backend features; Game Mode, Game Bar, ALLM/VRR and controller
+support are intended to remain available and need owner verification on the
+connected devices.
+
+On this CU6979 build, the context-service control can stop and mask the context
+collector and data logger without uninstalling their package. Its audit found
+`ipa.service` inactive; the control refuses to apply if IPA is running because
+that service requires the context collector. Disabling this path removes usage
+based app preloading and may increase cold app-launch time. The package-removal
+workflow remains out of scope.
+
+The CU6979 `optional-delivery` control disables three app sync/update helper
+registrations and masks the background-delivery service for the current boot.
+It leaves shared package management and manual app/firmware updates available;
+no package is uninstalled.
+
+This CU6979 is a Crystal UHD model, not The Frame. The Frame-only Art Mode and
+manual Art checks below do not apply to it.
+
 ## Home Screen (optional)
 
 Optionally replace the default SmartHub noise with a custom home screen
