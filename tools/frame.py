@@ -234,6 +234,141 @@ def main():
         "cu6979-boot-probe",
         help="Temporary CU6979 root-interpreter probe through a transient systemd unit",
     )
+    sub.add_parser(
+        "cu6979-launcher-inventory",
+        help="Read-only CU6979 inventory of factory managed-dll containers and NUI framework assemblies",
+    )
+    cu_host = sub.add_parser(
+        "cu6979-host-probe",
+        help="Read-only CU6979 probe of a single factory host app (manifest, privileges, bin, AOT cache)",
+    )
+    cu_host.add_argument(
+        "--app-id",
+        required=True,
+        help="Factory app_id to probe as a Full-install host (read-only)",
+    )
+    cu_fw = sub.add_parser(
+        "cu6979-framework-stage",
+        help="Copy the CU6979 NUI framework reference DLLs into the pullable SDK staging area, or clean it",
+    )
+    cu_fw.add_argument("operation", choices=("stage", "clean"))
+    cu_fw_export = sub.add_parser(
+        "cu6979-framework-export",
+        help="Emit one sub-1MiB base64 chunk of the staged framework tarball",
+    )
+    cu_fw_export.add_argument("part", help="0-based chunk index")
+    cu_probe = sub.add_parser(
+        "cu6979-run-probe",
+        help="Run the Opt-quiet-tizen Probe assembly from a self-cleaning temp dir (reads sources/handler)",
+    )
+    cu_probe.add_argument(
+        "--probe-dir",
+        type=Path,
+        required=True,
+        help="Local directory containing Probe.dll and Probe.runtimeconfig.json",
+    )
+    cu_probe.add_argument(
+        "--probe-args",
+        default="",
+        help="Optional arguments to pass to Probe (e.g. 'settings')",
+    )
+    cu_launcher = sub.add_parser(
+        "cu6979-launcher-install",
+        help="Bind-mount Quiet Home over the demo-player host (apply), or restore/status; Home is unchanged",
+    )
+    cu_launcher.add_argument("operation", choices=("apply", "restore", "status"))
+    cu_launcher.add_argument(
+        "--package-dir",
+        type=Path,
+        help="Local staged payload directory (required for apply)",
+    )
+    cu_persist = sub.add_parser("cu6979-persist-install", help="Persistent on-disk Full swap into a writable /opt factory host (apply/restore/status)")
+    cu_persist.add_argument("operation", choices=("apply","restore","status"))
+    cu_persist.add_argument("--package-dir", type=Path, help="Local staged payload directory (required for apply)")
+    cu_home_assign = sub.add_parser(
+        "cu6979-home-assign",
+        help="Generically assign/restore the CU6979 Home+startup selectors to any installed app (Opt-quiet-tizen style)",
+    )
+    cu_home_assign.add_argument("operation", choices=("apply", "restore", "status", "repair-journal"))
+    cu_home_assign.add_argument("--app-id", help="App ID to set as Home (required for apply)")
+    cu_home_assign.add_argument(
+        "--probe-dir", type=Path, required=True,
+        help="Local directory with Probe.dll and Probe.runtimeconfig.json",
+    )
+    sub.add_parser("cu6979-appicons-stage", help="Copy real app icons off the TV and emit them (base64)")
+    sub.add_parser("cu6979-appicons-probe", help="Read-only discovery of each app icon path on the TV")
+    cu_appdata = sub.add_parser(
+        "cu6979-appdata",
+        help="Show or clear the persisted Apps library file that overrides the bundled catalog",
+    )
+    cu_appdata.add_argument("operation", choices=("show","clear"))
+    cu_launch = sub.add_parser(
+        "cu6979-launch",
+        help="Launch an installed app by id through the root route (app_launcher)",
+    )
+    cu_launch.add_argument("--app-id", required=True, help="App ID to launch")
+    sub.add_parser("cu6979-aot-inspect", help="Inspect NI scripts/binaries on TV")
+    sub.add_parser("cu6979-rw-test", help="Safely test rootfs rw remount + overlay")
+    sub.add_parser("cu6979-rofs-probe", help="Probe rootfs writability / verity")
+    sub.add_parser("cu6979-bootapps", help="Quick: resident apps + boot preload target")
+    sub.add_parser("cu6979-preload-inspect", help="Inspect boot preload config")
+    sub.add_parser("cu6979-meta-probe", help="Compare app metadata (aot/background) between hosts")
+    _p_nic = sub.add_parser("cu6979-ni-check", help="Check an app for a native image")
+    _p_nic.add_argument("--app-id", required=True)
+    _p_nig = sub.add_parser("cu6979-pkg-ni-generate", help="Generate native image for an installed package")
+    _p_nig.add_argument("--pkg-id", required=True)
+    _p_cgd = sub.add_parser("cu6979-crossgen-direct", help="Run crossgen2 directly on an app dll")
+    _p_cgd.add_argument("--pkg-id", required=True)
+    _p_cgd.add_argument("--exec-name", required=True)
+    _p_cgl = sub.add_parser("cu6979-cg-log")
+    _p_cgl.add_argument("--pkg-id", required=True)
+    _p_cgs = sub.add_parser("cu6979-crossgen-staged")
+    _p_cgs.add_argument("--pkg-id", required=True)
+    _p_cgs.add_argument("--exec-name", required=True)
+    _p_nii = sub.add_parser("cu6979-ni-install")
+    _p_nii.add_argument("--pkg-id", required=True)
+    _p_nii.add_argument("--exec-name", required=True)
+    _p_cp = sub.add_parser("cu6979-crashprobe")
+    _p_cp.add_argument("--pkg-id", required=True)
+    _p_cp.add_argument("--exec-name", required=True)
+    _p_dl = sub.add_parser("cu6979-dlogcap")
+    _p_dl.add_argument("--pkg-id", required=True)
+    _p_niu = sub.add_parser("cu6979-ni-uninstall")
+    _p_niu.add_argument("--pkg-id", required=True)
+    _p_niu.add_argument("--exec-name", required=True)
+    _p_tl = sub.add_parser("cu6979-timed-launch")
+    _p_tl.add_argument("--pkg-id", required=True)
+    _p_rs = sub.add_parser("cu6979-runstate")
+    _p_rs.add_argument("--pkg-id", required=True)
+
+    _apl = sub.add_parser("cu6979-app-preload"); _apl.add_argument("operation", choices=("apply","restore","status")); _apl.add_argument("--app-id", required=True)
+    _ovh = sub.add_parser("cu6979-overlay-home"); _ovh.add_argument("--app-id", required=True); sub.add_parser("cu6979-cleanframe-probe", help="read-only inspect CleanFrame host + key_filter")
+    sub.add_parser("cu6979-homelog", help="read saved Home-press dlog capture")
+    cu_qhps = sub.add_parser("cu6979-qhps", help="read-only ps/lifecycle for a host")
+    cu_qhps.add_argument("--pkg-id", required=True)
+    _p_mp = sub.add_parser("cu6979-maps")
+    _p_mp.add_argument("--pkg-id", required=True)
+    sub.add_parser("cu6979-aot-status", help="Poll NI generation progress")
+    sub.add_parser("cu6979-aot-generate", help="Generate the R2R native image for the QH host dll (dotnettool --ni-pkg)")
+    sub.add_parser("cu6979-aot-help", help="Read-only dotnettool/NI usage")
+    sub.add_parser("cu6979-aot-probe", help="Read-only probe of AOT tooling, native-image structure, host manifests")
+    sub.add_parser("cu6979-opt-candidates", help="Read-only list of /opt writable .NET uiapp hosts for a persistent Full swap")
+    sub.add_parser(
+        "cu6979-keyfilter-audit",
+        help="Read-only dump of the CU6979 key_filter table (remote-key routing)",
+    )
+    sub.add_parser(
+        "cu6979-persist-audit",
+        help="Read-only probe of systemd unit paths/writability for UEP-safe persistence research",
+    )
+    cu_homekey = sub.add_parser(
+        "cu6979-homekey",
+        help="Remap/restore the Home remote key's key_filter target (default XF86AndroidMenu)",
+    )
+    cu_homekey.add_argument("operation", choices=("apply", "restore", "status"))
+    cu_homekey.add_argument("--key", default="XF86AndroidMenu", help="Remote key name in key_filter")
+    cu_homekey.add_argument("--target", help="Target app id for apply")
+    cu_homekey.add_argument("--args", default="")
     cu_startup = sub.add_parser(
         "cu6979-startup",
         help="Install, inspect, run or remove CU6979 runtime-mask reapplication at boot",
@@ -645,12 +780,223 @@ def main():
             "cu6979-optional-audit",
             "cu6979-boot-audit",
             "cu6979-boot-probe",
+            "cu6979-launcher-inventory",
         ):
             import cu6979
 
             script = cu6979.render(
                 args.action, None, policy(), ASSETS / "payloads"
             )
+        elif args.action == "cu6979-host-probe":
+            import cu6979
+
+            script = cu6979.render(
+                args.action, args.app_id, policy(), ASSETS / "payloads"
+            )
+        elif args.action == "cu6979-framework-stage":
+            import cu6979
+
+            script = cu6979.render(
+                args.action, args.operation, policy(), ASSETS / "payloads"
+            )
+        elif args.action == "cu6979-framework-export":
+            import cu6979
+
+            script = cu6979.render(
+                args.action, args.part, policy(), ASSETS / "payloads"
+            )
+        elif args.action == "cu6979-run-probe":
+            import cu6979
+
+            script = cu6979.render_run_probe(args.probe_dir, getattr(args, "probe_args", ""))
+        elif args.action == "cu6979-launcher-install":
+            import cu6979
+
+            if args.operation == "apply":
+                if not args.package_dir:
+                    parser.error("--package-dir is required for apply")
+                client.connect()
+                client.require_device()
+                result = client.capture(f"mkdir {stage}")
+                if "\n[exit:0]" not in result.output:
+                    raise ValueError("Cannot create TV staging directory")
+                staged = True
+                with tempfile.TemporaryDirectory(prefix="samshush-launcher-") as directory:
+                    tarpath = Path(directory) / "launcher.tar.gz"
+                    subprocess.run(
+                        ["tar", "--no-xattrs", "-czf", str(tarpath), "-C", str(args.package_dir), "."],
+                        check=True,
+                        env={**os.environ, "COPYFILE_DISABLE": "1"},
+                    )
+                    client.push(tarpath, stage / "launcher.tar.gz")
+                script = cu6979.render_launcher_install("apply", str(stage / "launcher.tar.gz"))
+            else:
+                script = cu6979.render_launcher_install(args.operation, None)
+        elif args.action == "cu6979-persist-install":
+            import cu6979
+
+            if args.operation == "apply":
+                if not args.package_dir:
+                    parser.error("--package-dir is required for apply")
+                client.connect()
+                client.require_device()
+                result = client.capture(f"mkdir {stage}")
+                if "\n[exit:0]" not in result.output:
+                    raise ValueError("Cannot create TV staging directory")
+                staged = True
+                with tempfile.TemporaryDirectory(prefix="samshush-persist-") as directory:
+                    tarpath = Path(directory) / "persist.tar.gz"
+                    subprocess.run(["tar", "--no-xattrs", "-czf", str(tarpath), "-C", str(args.package_dir), "."], check=True, env={**os.environ, "COPYFILE_DISABLE": "1"})
+                    client.push(tarpath, stage / "persist.tar.gz")
+                script = cu6979.render_persist_install("apply", str(stage / "persist.tar.gz"))
+            else:
+                script = cu6979.render_persist_install(args.operation, None)
+        elif args.action == "cu6979-home-assign":
+            import cu6979
+
+            script = cu6979.render_home_assign(
+                args.operation, getattr(args, "app_id", None), args.probe_dir
+            )
+        elif args.action == "cu6979-launch":
+            import cu6979
+
+            script = cu6979.render_launch(args.app_id)
+        elif args.action == "cu6979-appdata":
+            import cu6979
+
+            script = cu6979.render_appdata(args.operation)
+        elif args.action == "cu6979-appicons-probe":
+            import cu6979
+
+            script = cu6979.render_appicons_probe()
+        elif args.action == "cu6979-appicons-stage":
+            import cu6979
+
+            script = cu6979.render_appicons_stage()
+        elif args.action == "cu6979-keyfilter-audit":
+            import cu6979
+
+            script = cu6979.render_keyfilter_audit()
+        elif args.action == "cu6979-opt-candidates":
+            import cu6979
+
+            script = cu6979.render_opt_candidates()
+        elif args.action == "cu6979-aot-probe":
+            import cu6979
+
+            script = cu6979.render_aot_probe()
+        elif args.action == "cu6979-aot-help":
+            import cu6979
+
+            script = cu6979.render_aot_help()
+        elif args.action == "cu6979-aot-generate":
+            import cu6979
+
+            script = cu6979.render_aot_generate()
+        elif args.action == "cu6979-aot-status":
+            import cu6979
+
+            script = cu6979.render_aot_status()
+        elif args.action == "cu6979-aot-inspect":
+            import cu6979
+
+            script = cu6979.render_aot_inspect()
+        elif args.action == "cu6979-rw-test":
+            import cu6979
+
+            script = cu6979.render_rw_test()
+        elif args.action == "cu6979-rofs-probe":
+            import cu6979
+
+            script = cu6979.render_rofs_probe()
+        elif args.action == "cu6979-bootapps":
+            import cu6979
+
+            script = cu6979.render_bootapps()
+        elif args.action == "cu6979-preload-inspect":
+            import cu6979
+
+            script = cu6979.render_preload_inspect()
+        elif args.action == "cu6979-meta-probe":
+            import cu6979
+
+            script = cu6979.render_meta_probe()
+        elif args.action == "cu6979-ni-check":
+            import cu6979
+
+            script = cu6979.render_ni_check(args.app_id)
+        elif args.action == "cu6979-pkg-ni-generate":
+            import cu6979
+
+            script = cu6979.render_pkg_ni_generate(args.pkg_id)
+        elif args.action == "cu6979-crossgen-direct":
+            import cu6979
+
+            script = cu6979.render_crossgen_direct(args.pkg_id, args.exec_name)
+        elif args.action == "cu6979-cg-log":
+            import cu6979
+
+            script = cu6979.render_cg_log(args.pkg_id)
+        elif args.action == "cu6979-crossgen-staged":
+            import cu6979
+
+            script = cu6979.render_crossgen_staged(args.pkg_id, args.exec_name)
+        elif args.action == "cu6979-ni-install":
+            import cu6979
+
+            script = cu6979.render_ni_install(args.pkg_id, args.exec_name)
+        elif args.action == "cu6979-crashprobe":
+            import cu6979
+
+            script = cu6979.render_crashprobe(args.pkg_id, args.exec_name)
+        elif args.action == "cu6979-dlogcap":
+            import cu6979
+
+            script = cu6979.render_dlogcap(args.pkg_id)
+        elif args.action == "cu6979-ni-uninstall":
+            import cu6979
+
+            script = cu6979.render_ni_uninstall(args.pkg_id, args.exec_name)
+        elif args.action == "cu6979-timed-launch":
+            import cu6979
+
+            script = cu6979.render_timed_launch(args.pkg_id)
+        elif args.action == "cu6979-app-preload":
+            import cu6979
+
+            script = cu6979.render_app_preload(args.operation, args.app_id)
+        elif args.action == "cu6979-overlay-home":
+            import cu6979
+
+            script = cu6979.render_overlay_home(args.app_id)
+        elif args.action == "cu6979-homelog":
+            import cu6979
+
+            script = cu6979.render_homelog()
+        elif args.action == "cu6979-cleanframe-probe":
+            import cu6979
+
+            script = cu6979.render_cleanframe_probe()
+        elif args.action == "cu6979-qhps":
+            import cu6979
+
+            script = cu6979.render_qhps(args.pkg_id)
+        elif args.action == "cu6979-runstate":
+            import cu6979
+
+            script = cu6979.render_runstate(args.pkg_id)
+        elif args.action == "cu6979-maps":
+            import cu6979
+
+            script = cu6979.render_maps(args.pkg_id)
+        elif args.action == "cu6979-persist-audit":
+            import cu6979
+
+            script = cu6979.render_persist_audit()
+        elif args.action == "cu6979-homekey":
+            import cu6979
+
+            script = cu6979.render_homekey(args.operation, args.key, getattr(args, "target", None), getattr(args, "args", ""))
         elif args.action == "cu6979-voice-pilot":
             import cu6979
 

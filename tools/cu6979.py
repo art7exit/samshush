@@ -332,6 +332,120 @@ echo 'CU6979 BOOT PATH AUDIT COMPLETE'
 """
 
 
+LAUNCHER_INVENTORY = r"""set -euo pipefail
+export PATH=/usr/sbin:/usr/bin:/sbin:/bin
+EXPECTED_BUILD=@@BUILD@@
+EXPECTED_ARCH=@@ARCH@@
+EXPECTED_OWNER_UID=@@OWNER_UID@@
+EXPECTED_OWNER_GID=@@OWNER_GID@@
+DB=@@DB@@
+[[ $(id -u) == 0 ]] || { echo 'UID 0 required' >&2; exit 1; }
+grep -Fxq "BUILD_ID=$EXPECTED_BUILD" /etc/os-release || { echo 'CU6979 build mismatch; no changes made' >&2; exit 1; }
+[[ $(uname -m) == "$EXPECTED_ARCH" ]] || { echo 'CU6979 architecture mismatch; no changes made' >&2; exit 1; }
+[[ $(stat -c '%u:%g' /opt/usr/home/owner) == "$EXPECTED_OWNER_UID:$EXPECTED_OWNER_GID" ]] || { echo 'CU6979 owner identity mismatch; no changes made' >&2; exit 1; }
+[[ -f $DB && ! -L $DB ]] || { echo 'Package database missing or unsafe' >&2; exit 1; }
+echo 'CU6979 LAUNCHER INVENTORY: read-only; no settings, flags, units, files, or processes changed'
+printf 'BUILD '; grep '^BUILD_ID=' /etc/os-release
+printf 'ARCH '; uname -m
+echo 'DOTNET RUNTIME'
+readlink -f /usr/share/dotnet.tizen/netcoreapp 2>/dev/null || echo 'netcoreapp link unresolved'
+echo 'FRAMEWORK ASSEMBLIES'
+for name in Tizen.NUI.dll Tizen.NUI.Components.dll Tizen.Applications.Common.dll Tizen.System.dll Tizen.dll; do
+ found=$(find /usr/share/dotnet.tizen /usr/share/dotnet -name "$name" 2>/dev/null | sort -u)
+ if [[ -z $found ]]; then echo "FRAMEWORK_MISSING $name"; continue; fi
+ while IFS= read -r f; do
+  [[ -n $f ]] || continue
+  printf 'FRAMEWORK_PATH %s size=' "$f"; stat -c '%s' "$f"; sha256sum "$f"
+ done <<FRAMEWORK_FILES
+$found
+FRAMEWORK_FILES
+done
+echo 'PACKAGE_APP_INFO_SCHEMA'
+sqlite3 -readonly "$DB" '.schema package_app_info' 2>/dev/null || echo 'APP_INFO_SCHEMA_UNAVAILABLE'
+echo 'PACKAGE_INFO_SCHEMA'
+sqlite3 -readonly "$DB" '.schema package_info' 2>/dev/null || echo 'PACKAGE_INFO_SCHEMA_UNAVAILABLE'
+echo 'PACKAGE_INFO (tolerant extended select)'
+sqlite3 -readonly -separator '|' "$DB" "SELECT package,package_type,package_system,package_removable,package_preload,package_update,root_path FROM package_info ORDER BY package;" 2>/dev/null || echo 'PACKAGE_INFO_EXTENDED_UNAVAILABLE'
+echo 'PACKAGE_APP_INFO (app_id|app_disable|app_exec|component_type)'
+sqlite3 -readonly -separator '|' "$DB" "SELECT app_id,app_disable,app_exec,component_type FROM package_app_info ORDER BY app_id;" 2>/dev/null || sqlite3 -readonly -separator '|' "$DB" "SELECT app_id,app_disable,app_exec FROM package_app_info ORDER BY app_id;" || echo 'APP_INFO_QUERY_FAILED'
+echo 'FACTORY MANAGED-DLL CONTAINER CANDIDATES (/usr/apps exec ending in .dll)'
+while IFS='|' read -r app disable exe; do
+ [[ -n $exe ]] || continue
+ case "$exe" in
+  /usr/apps/*.dll)
+   printf 'CANDIDATE app=%s disable=%s exe=%s\n' "$app" "$disable" "$exe"
+   if [[ -f $exe && ! -L $exe ]]; then
+    printf 'CANDIDATE_DLL '; stat -c '%n %u:%g %a %s' "$exe"
+    chsmack "$exe" 2>/dev/null || true
+    sha256sum "$exe"
+    dir=$(dirname "$exe")
+    printf 'CANDIDATE_BINDIR '; stat -c '%n %u:%g %a' "$dir"
+    pkgroot=${exe#/usr/apps/}; pkgroot=/usr/apps/${pkgroot%%/*}
+    printf 'CANDIDATE_PKGROOT '; stat -c '%n %u:%g %a' "$pkgroot" 2>/dev/null || true
+    if [[ -f $pkgroot/author-signature.xml ]]; then echo 'CANDIDATE_AUTHOR_SIGNATURE present'; else echo 'CANDIDATE_AUTHOR_SIGNATURE absent'; fi
+   else
+    echo "CANDIDATE_DLL_MISSING_OR_LINK $exe"
+   fi
+   ;;
+ esac
+done < <(sqlite3 -readonly -separator '|' "$DB" "SELECT app_id,app_disable,app_exec FROM package_app_info ORDER BY app_id;")
+echo 'CU6979 LAUNCHER INVENTORY COMPLETE'
+"""
+
+
+HOST_PROBE = r"""set -euo pipefail
+export PATH=/usr/sbin:/usr/bin:/sbin:/bin
+EXPECTED_BUILD=@@BUILD@@
+EXPECTED_ARCH=@@ARCH@@
+EXPECTED_OWNER_UID=@@OWNER_UID@@
+EXPECTED_OWNER_GID=@@OWNER_GID@@
+DB=@@DB@@
+APP=@@APP@@
+[[ $(id -u) == 0 ]] || { echo 'UID 0 required' >&2; exit 1; }
+grep -Fxq "BUILD_ID=$EXPECTED_BUILD" /etc/os-release || { echo 'CU6979 build mismatch; no changes made' >&2; exit 1; }
+[[ $(uname -m) == "$EXPECTED_ARCH" ]] || { echo 'CU6979 architecture mismatch; no changes made' >&2; exit 1; }
+[[ $(stat -c '%u:%g' /opt/usr/home/owner) == "$EXPECTED_OWNER_UID:$EXPECTED_OWNER_GID" ]] || { echo 'CU6979 owner identity mismatch; no changes made' >&2; exit 1; }
+[[ -f $DB && ! -L $DB ]] || { echo 'Package database missing or unsafe' >&2; exit 1; }
+echo "CU6979 HOST PROBE ($APP): read-only; no settings, flags, units, files, or processes changed"
+echo 'APP_ROW (app_id|app_disable|app_exec|component_type|app_type|package)'
+sqlite3 -readonly -separator '|' "$DB" "SELECT app_id,app_disable,app_exec,component_type,app_type,package FROM package_app_info WHERE app_id='$APP';" 2>/dev/null || sqlite3 -readonly -separator '|' "$DB" "SELECT app_id,app_disable,app_exec FROM package_app_info WHERE app_id='$APP';"
+pkg=$(sqlite3 -readonly "$DB" "SELECT package FROM package_app_info WHERE app_id='$APP';" 2>/dev/null || true)
+[[ -n $pkg ]] || pkg=$APP
+echo "PACKAGE=$pkg"
+echo 'ALL_APP_IDS_IN_PACKAGE (app_id|component_type|app_exec)'
+sqlite3 -readonly -separator '|' "$DB" "SELECT app_id,component_type,app_exec FROM package_app_info WHERE package='$pkg' ORDER BY app_id;" 2>/dev/null || true
+echo 'PACKAGE_ROW'
+sqlite3 -readonly -separator '|' "$DB" "SELECT * FROM package_info WHERE package='$pkg';" 2>/dev/null || echo 'PACKAGE_ROW_UNAVAILABLE'
+echo 'PRIVILEGES'
+sqlite3 -readonly "$DB" "SELECT privilege FROM package_privilege_info WHERE package='$pkg' ORDER BY privilege;" 2>/dev/null || echo 'PRIV_TABLE_UNAVAILABLE'
+echo 'MANIFEST XML'
+for p in /usr/share/packages/$pkg.xml /opt/share/packages/$pkg.xml /opt/usr/share/packages/$pkg.xml; do
+ if [[ -f $p && ! -L $p ]]; then echo "MANIFEST_PATH $p"; cat "$p"; fi
+done
+echo 'TIZEN_MANIFEST'
+if [[ -f /usr/apps/$pkg/tizen-manifest.xml ]]; then echo "TIZEN_MANIFEST_PATH /usr/apps/$pkg/tizen-manifest.xml"; cat "/usr/apps/$pkg/tizen-manifest.xml"; else echo 'no tizen-manifest.xml'; fi
+bindir=/usr/apps/$pkg/bin
+echo "BIN DIRECTORY $bindir"
+if [[ -d $bindir ]]; then
+ for f in "$bindir"/*; do
+  [[ -e $f ]] || continue
+  if [[ -f $f && ! -L $f ]]; then stat -c '%n %u:%g %a %s' "$f"; chsmack "$f" 2>/dev/null || true; else printf 'NONREG '; stat -c '%n %F' "$f" 2>/dev/null || true; fi
+ done
+ echo 'RUNTIME CONFIG / DEPS'
+ for f in "$bindir"/*.runtimeconfig.json "$bindir"/*.deps.json; do [[ -f $f ]] && { echo "FILE $f"; cat "$f"; }; done
+ echo 'NATIVE IMAGE (AOT) CACHE'
+ if [[ -d $bindir/.native_image ]]; then ls -la "$bindir/.native_image"; else echo 'NO_NATIVE_IMAGE_DIR'; fi
+else
+ echo "BINDIR_MISSING $bindir"
+fi
+echo 'MOUNT INFO (writability)'
+findmnt -n -o TARGET,SOURCE,FSTYPE,OPTIONS -T "/usr/apps/$pkg" 2>/dev/null || echo 'FINDMNT_PKG_UNAVAILABLE'
+findmnt -n -o TARGET,SOURCE,FSTYPE,OPTIONS -T /usr 2>/dev/null || echo 'FINDMNT_USR_UNAVAILABLE'
+awk '$2=="/" || $2=="/usr" || $2=="/opt" || $2=="/opt/usr" {print "PROC_MOUNT", $2, $1, $3, $4}' /proc/mounts 2>/dev/null || true
+echo 'CU6979 HOST PROBE COMPLETE'
+"""
+
+
 def render_boot_probe() -> str:
     script = device_scripts.STARTUP_PROBE
     build_guard = "grep -Fxq 'BUILD_ID=@@BUILD@@' /etc/os-release || exit 1"
@@ -597,6 +711,1063 @@ echo 'VOICE SERVICE AUDIT COMPLETE; read-only; no flags, units, settings, or pro
 """
 
 
+FRAMEWORK_ASSEMBLIES = (
+    "Tizen.NUI.dll",
+    "Tizen.NUI.Components.dll",
+    "Tizen.Applications.Common.dll",
+    "Tizen.System.dll",
+    "Tizen.dll",
+)
+FRAMEWORK_STAGE_DIR = "/home/owner/share/tmp/sdk_tools/cu6979-framework"
+
+
+def _cu6979_guards() -> str:
+    return (
+        "set -euo pipefail\n"
+        "export PATH=/usr/sbin:/usr/bin:/sbin:/bin\n"
+        "[[ $(id -u) == 0 ]] || { echo 'UID 0 required' >&2; exit 1; }\n"
+        f"grep -Fxq 'BUILD_ID={BUILD}' /etc/os-release || {{ echo 'CU6979 build mismatch; no changes made' >&2; exit 1; }}\n"
+        f"[[ $(uname -m) == {ARCH} ]] || {{ echo 'CU6979 architecture mismatch; no changes made' >&2; exit 1; }}\n"
+        f"[[ $(stat -c '%u:%g' /opt/usr/home/owner) == {OWNER_UID}:{OWNER_GID} ]] || {{ echo 'CU6979 owner identity mismatch; no changes made' >&2; exit 1; }}\n"
+    )
+
+
+LAUNCHER_HOST_APP = "com.samsung.tv.demo-player"
+LAUNCHER_BIN = "/usr/apps/com.samsung.tv.demo-player/bin"
+LAUNCHER_DLL = LAUNCHER_BIN + "/DemoPlayer.dll"
+LAUNCHER_RCFG = LAUNCHER_BIN + "/DemoPlayer.runtimeconfig.json"
+LAUNCHER_OPT = "/opt/usr/share/quiet-tizen"
+LAUNCHER_JOURNAL = "/opt/usr/share/quiet-tizen-cu6979/launcher-01"
+
+
+def render_launcher_install(operation: str, tgz_remote: str | None) -> str:
+    if operation not in {"apply", "restore", "status"}:
+        raise ValueError("cu6979-launcher-install operation must be apply, restore or status")
+    guards = _cu6979_guards()
+    head = (
+        f"BIN={LAUNCHER_BIN}\n"
+        f"DLL={LAUNCHER_DLL}\n"
+        f"RCFG={LAUNCHER_RCFG}\n"
+        f"OPT={LAUNCHER_OPT}\n"
+        f"JRN={LAUNCHER_JOURNAL}\n"
+        "NS='nsenter --mount=/proc/1/ns/mnt'\n"
+    )
+    if operation == "status":
+        return guards + head + (
+            "echo 'CU6979 LAUNCHER STATUS (read-only)'\n"
+            'if [[ -f $JRN/original-DemoPlayer.dll ]]; then echo "JOURNAL present"; cat $JRN/original-DemoPlayer.dll.sha256 2>/dev/null; else echo JOURNAL absent; fi\n'
+            'if $NS mountpoint -q "$DLL"; then echo OVERLAY_ACTIVE; else echo OVERLAY_INACTIVE; fi\n'
+            'printf \'ACTIVE_DLL_SHA \'; sha256sum "$DLL" | awk \'{print $1}\'\n'
+            "echo 'CU6979 LAUNCHER STATUS COMPLETE'\n"
+        )
+    if operation == "restore":
+        return guards + head + (
+            'if [[ ! -f $JRN/original-DemoPlayer.dll ]]; then echo \'no launcher journal; nothing to restore\' >&2; exit 1; fi\n'
+            # Terminate the running instance so mounts are not held open.
+            'for p in /proc/[0-9]*; do if grep -aq DemoPlayer.dll "$p/cmdline" 2>/dev/null; then kill "${p#/proc/}" 2>/dev/null || true; fi; done || true\n'
+            'sleep 1\n'
+            # Unmount ALL stacked overlay layers in PID 1 namespace (lazy fallback).
+            "$NS /bin/sh <<'UMNT'\n"
+            'D=/usr/apps/com.samsung.tv.demo-player/bin/DemoPlayer.dll\n'
+            'C=/usr/apps/com.samsung.tv.demo-player/bin/DemoPlayer.runtimeconfig.json\n'
+            'for T in "$C" "$D"; do i=0; while [ $i -lt 16 ]; do if umount "$T" 2>/dev/null || umount -l "$T" 2>/dev/null; then i=$((i+1)); else break; fi; done; done\n'
+            'UMNT\n'
+            # Remove our rw payload; the factory file under /usr was never modified.
+            'if [[ -d $OPT && ! -L $OPT ]]; then rm -rf "$OPT"; echo "REMOVED $OPT"; fi\n'
+            # Verify the factory file is back to its recorded original.
+            'want=$(cat $JRN/original-DemoPlayer.dll.sha256 2>/dev/null)\n'
+            'have=$($NS sha256sum "$DLL" | awk \'{print $1}\')\n'
+            'if [[ -n $want && $want == $have ]]; then echo RESTORE_VERIFIED; else echo "RESTORE_DRIFT want=$want have=$have" >&2; exit 1; fi\n'
+            "echo 'CU6979 LAUNCHER RESTORE COMPLETE'\n"
+        )
+    # apply
+    if not tgz_remote:
+        raise ValueError("apply requires a staged payload tarball path")
+    return guards + head + (
+        f"TGZ={tgz_remote}\n"
+        '[[ -f $DLL && ! -L $DLL ]] || { echo \'factory DemoPlayer.dll missing/unsafe\' >&2; exit 1; }\n'
+        '[[ -f $TGZ ]] || { echo \'payload tarball missing\' >&2; exit 1; }\n'
+        # Back up the factory entry assembly once; never overwrite an existing original.
+        'mkdir -p "$JRN"\n'
+        'if [[ ! -f $JRN/original-DemoPlayer.dll ]]; then\n'
+        '  cp -p "$DLL" "$JRN/original-DemoPlayer.dll"\n'
+        '  sha256sum "$DLL" | awk \'{print $1}\' > "$JRN/original-DemoPlayer.dll.sha256"\n'
+        '  chsmack "$DLL" > "$JRN/original-DemoPlayer.dll.smack" 2>/dev/null || true\n'
+        '  [[ -f $RCFG ]] && cp -p "$RCFG" "$JRN/original-DemoPlayer.runtimeconfig.json" || true\n'
+        '  echo "BACKUP_SAVED $JRN"\n'
+        'else echo "BACKUP_EXISTS $JRN (kept)"; fi\n'
+        # Terminate any running instance so the fresh DLL/assets load on relaunch
+        # (app_launcher -s only foregrounds an already-running process).
+        'for p in /proc/[0-9]*; do if grep -aq DemoPlayer.dll "$p/cmdline" 2>/dev/null; then kill "${p#/proc/}" 2>/dev/null || true; fi; done || true\n'
+        'sleep 1\n'
+        # Detach any existing overlay (all stacked layers) in PID 1 ns BEFORE removing
+        # /opt, so a live bind-mount source is never deleted out from under a mount.
+        "$NS /bin/sh <<'UMNT'\n"
+        'D=/usr/apps/com.samsung.tv.demo-player/bin/DemoPlayer.dll\n'
+        'C=/usr/apps/com.samsung.tv.demo-player/bin/DemoPlayer.runtimeconfig.json\n'
+        'for T in "$C" "$D"; do i=0; while [ $i -lt 16 ]; do if umount "$T" 2>/dev/null || umount -l "$T" 2>/dev/null; then i=$((i+1)); else break; fi; done; done\n'
+        'UMNT\n'
+        # Stage payload on the read-write /opt partition.
+        'rm -rf "$OPT"; mkdir -p "$OPT"\n'
+        'tar -xzf "$TGZ" -C "$OPT"\n'
+        '[[ -f $OPT/DemoPlayer.dll ]] || { echo \'payload missing DemoPlayer.dll\' >&2; exit 1; }\n'
+        '[[ -d $OPT/quiet-home ]] || { echo \'payload missing quiet-home assets\' >&2; exit 1; }\n'
+        # Floor SMACK label (matches the factory "_" dll) so the app can read our files.
+        'find "$OPT" -exec chsmack -a \'_\' {} + 2>/dev/null || true\n'
+        'chmod -R a+rX "$OPT"\n'
+        # Bind-mount the overlay in PID 1 mount namespace, piping into the signed
+        # /bin/sh via stdin (executable-protection blocks running an unsigned file).
+        "$NS /bin/sh <<'MNT'\n"
+        'D=/usr/apps/com.samsung.tv.demo-player/bin/DemoPlayer.dll\n'
+        'C=/usr/apps/com.samsung.tv.demo-player/bin/DemoPlayer.runtimeconfig.json\n'
+        'O=/opt/usr/share/quiet-tizen\n'
+        'mountpoint -q "$D" && umount "$D" 2>/dev/null\n'
+        'mount --bind "$O/DemoPlayer.dll" "$D" || exit 1\n'
+        'if [ -f "$O/DemoPlayer.runtimeconfig.json" ] && [ -f "$C" ]; then mountpoint -q "$C" && umount "$C" 2>/dev/null; mount --bind "$O/DemoPlayer.runtimeconfig.json" "$C" || exit 1; fi\n'
+        'mountpoint -q "$D" && echo MOUNT_DLL_OK || { echo MOUNT_DLL_FAIL; exit 1; }\n'
+        'MNT\n'
+        '$NS mountpoint -q "$DLL" || { echo \'bind mount not visible in PID1 ns\' >&2; exit 1; }\n'
+        "printf 'ACTIVE_DLL_SHA '; $NS sha256sum \"$DLL\" | awk '{print $1}'\n"
+        # Kill any instance that is running the OLD dll (the app framework may have
+        # auto-relaunched it, since it is Home) AFTER the fresh overlay is mounted,
+        # so the relaunch below loads the new build/assets.
+        'for p in /proc/[0-9]*; do if grep -aq DemoPlayer.dll "$p/cmdline" 2>/dev/null; then kill "${p#/proc/}" 2>/dev/null || true; fi; done || true\n'
+        'sleep 2\n'
+        # Launch for visual verification; does not change Home/startup.
+        'app_launcher -s com.samsung.tv.demo-player >/dev/null 2>&1 || launch_app com.samsung.tv.demo-player >/dev/null 2>&1 || true\n'
+        "echo 'CU6979 LAUNCHER INSTALL APPLY COMPLETE (Home unchanged; current-boot bind mount)'\n"
+    )
+
+
+HOME_JOURNAL = "/opt/usr/share/quiet-tizen-cu6979/home-01"
+HOME_STR_KEYS = (
+    "db/appfw/home_appid",
+    "db/appfw/startup_appid",
+    "db/appfw/booting_appid_backup",
+    "db/first_screen/type",
+)
+HOME_AUTOSTART_KEY = "db/menu/smart_hub/ontvsetting/auto_start"
+
+
+def _probe_embed(probe_dir: Path) -> list[str]:
+    probe_dir = Path(probe_dir)
+    lines = []
+    for name in ("Probe.dll", "Probe.runtimeconfig.json"):
+        path = probe_dir / name
+        if not path.is_file() or path.is_symlink():
+            raise ValueError(f"missing probe asset {path}")
+        data = path.read_bytes()
+        enc = base64.b64encode(data).decode()
+        dg = hashlib.sha256(data).hexdigest()
+        lines.append(f'printf %s {enc} | base64 -d > "$stage/{name}"')
+        lines.append(
+            f'[[ $(sha256sum "$stage/{name}" | cut -d " " -f 1) == {dg} ]] '
+            f'|| {{ echo "probe asset hash mismatch: {name}" >&2; exit 1; }}'
+        )
+    return lines
+
+
+def render_home_assign(operation: str, app_id: str | None, probe_dir: Path) -> str:
+    if operation not in {"apply", "restore", "status", "repair-journal"}:
+        raise ValueError("cu6979-home-assign operation must be apply, restore, status or repair-journal")
+    keys = " ".join(HOME_STR_KEYS)
+    setup = [
+        _cu6979_guards().rstrip("\n"),
+        f"JRN={HOME_JOURNAL}",
+        'stage=$(mktemp -d /tmp/samshush-cu6979-home.XXXXXX)',
+        "trap 'rm -rf -- \"$stage\"' EXIT",
+        *_probe_embed(probe_dir),
+        'VGET() { vconftool get "$1" 2>/dev/null | sed -n "1{s/[^=]*= *//; s/ *(type.*//; p;}"; }',
+        'MAINOP_GET() { /usr/bin/dotnet "$stage/Probe.dll" | sed -n "s/^home_result=[0-9]* home=//p" | head -1; }',
+    ]
+    if operation == "repair-journal":
+        return "\n".join(setup + [
+            'mkdir -p "$JRN"',
+            '{ printf "MAINOP=com.samsung.tv.csfs\\n"; printf "HOME_APPID=com.samsung.tv.csfs\\n";'
+            ' printf "STARTUP_APPID=com.samsung.tv.csfs\\n"; printf "BOOTING_APPID_BACKUP=com.samsung.tv.csfs\\n";'
+            ' printf "FIRST_SCREEN_TYPE=com.samsung.tv.csfs\\n"; printf "AUTOSTART=1\\n"; } > "$JRN/original.env"',
+            'echo HOME_JOURNAL_REPAIRED; cat "$JRN/original.env"',
+            "echo 'CU6979 HOME REPAIR-JOURNAL COMPLETE'",
+        ]) + "\n"
+    show = (
+        'echo CURRENT:; printf "  mainop=%s\\n" "$(MAINOP_GET)"; '
+        f'for k in {keys} {HOME_AUTOSTART_KEY}; do printf "  %s=%s\\n" "$k" "$(VGET "$k")"; done'
+    )
+    if operation == "status":
+        return "\n".join(setup + [
+            "echo 'CU6979 HOME STATUS (read-only)'",
+            show,
+            'if [[ -f $JRN/original.env ]]; then echo JOURNAL_PRESENT; cat "$JRN/original.env"; else echo JOURNAL_ABSENT; fi',
+            "echo 'CU6979 HOME STATUS COMPLETE'",
+        ]) + "\n"
+    if operation == "apply":
+        if not app_id or not all(c.isalnum() or c in "._-" for c in app_id):
+            raise ValueError("cu6979-home-assign apply requires a valid --app-id")
+        return "\n".join(setup + [
+            f'APP={app_id}',
+            'reg=$(sqlite3 -readonly /opt/dbspace/.pkgmgr_parser.db "SELECT count(*) FROM package_app_info WHERE app_id=\'$APP\' AND app_disable=\'false\';")',
+            '[[ $reg == 1 ]] || { echo "target app not registered/enabled: $APP" >&2; exit 1; }',
+            'mkdir -p "$JRN"',
+            # Journal the live originals once, as shell-safe variables; never overwrite.
+            'if [[ ! -f $JRN/original.env ]]; then',
+            '  { printf "MAINOP=%s\\n" "$(MAINOP_GET)";',
+            '    printf "HOME_APPID=%s\\n" "$(VGET db/appfw/home_appid)";',
+            '    printf "STARTUP_APPID=%s\\n" "$(VGET db/appfw/startup_appid)";',
+            '    printf "BOOTING_APPID_BACKUP=%s\\n" "$(VGET db/appfw/booting_appid_backup)";',
+            '    printf "FIRST_SCREEN_TYPE=%s\\n" "$(VGET db/first_screen/type)";',
+            f'    printf "AUTOSTART=%s\\n" "$(VGET {HOME_AUTOSTART_KEY})"; }} > "$JRN/original.env"',
+            '  echo HOME_JOURNAL_SAVED; cat "$JRN/original.env"',
+            'else echo "HOME_JOURNAL_EXISTS (kept)"; fi',
+            # Set the main-operation handler, then the vconf Home selectors.
+            '/usr/bin/dotnet "$stage/Probe.dll" set-home "$APP"',
+            f'for k in {keys}; do vconftool set -f -t string "$k" "$APP" || {{ echo "set failed: $k" >&2; exit 1; }}; done',
+            f'vconftool set -f -t int {HOME_AUTOSTART_KEY} 1 || true',
+            show,
+            "echo 'CU6979 HOME ASSIGN APPLY COMPLETE'",
+        ]) + "\n"
+    # restore
+    return "\n".join(setup + [
+        '[[ -f $JRN/original.env ]] || { echo "no home journal; nothing to restore" >&2; exit 1; }',
+        '. "$JRN/original.env"',
+        '[[ -n ${MAINOP:-} ]] && /usr/bin/dotnet "$stage/Probe.dll" set-home "$MAINOP" || true',
+        'vconftool set -f -t string db/appfw/home_appid "${HOME_APPID:-}"',
+        'vconftool set -f -t string db/appfw/startup_appid "${STARTUP_APPID:-}"',
+        'vconftool set -f -t string db/appfw/booting_appid_backup "${BOOTING_APPID_BACKUP:-}"',
+        'vconftool set -f -t string db/first_screen/type "${FIRST_SCREEN_TYPE:-}"',
+        f'[[ -n ${{AUTOSTART:-}} ]] && vconftool set -f -t int {HOME_AUTOSTART_KEY} "$AUTOSTART" || true',
+        show,
+        "echo 'CU6979 HOME RESTORE COMPLETE'",
+    ]) + "\n"
+
+
+HOMEKEY_DB = "/opt/dbspace/.app-context.db"
+HOMEKEY_JOURNAL = "/opt/usr/share/quiet-tizen-cu6979/homekey-01"
+HOMEKEY_OWNER = "com.samsung.tv.csfs"
+HOMEKEY_ORIG_TARGET = "package:com.samsung.tv.csfs"
+HOMEKEY_ORIG_ARGS = "entry_point:androidmenu_key __NO_RAISE_WINDOW:enable"
+
+
+def render_homekey(operation: str, key: str, target_app: str | None, apply_args: str = "") -> str:
+    if operation not in {"apply", "restore", "status"}:
+        raise ValueError("cu6979-homekey operation must be apply, restore or status")
+    if not key or not all(c.isalnum() or c in "._-" for c in key):
+        raise ValueError("invalid --key")
+    if apply_args and not all(c.isalnum() or c in "._:- " for c in apply_args):
+        raise ValueError("invalid --args")
+    guards = _cu6979_guards()
+    head = (
+        f"DB={HOMEKEY_DB}\nJRN={HOMEKEY_JOURNAL}\nKEY={key}\nOWNER={HOMEKEY_OWNER}\n"
+        "[[ -f $DB && ! -L $DB ]] || { echo 'app-context db missing or unsafe' >&2; exit 1; }\n"
+        'Q() { sqlite3 -readonly "$DB" "SELECT target_selector FROM key_filter WHERE appid=\'$OWNER\' AND key=\'$KEY\';"; }\n'
+    )
+    notify = 'vconftool set -f -t int memory/appfw/app_context_db_change "$(date +%s)" 2>/dev/null || true\n'
+    if operation == "status":
+        return guards + head + (
+            'echo "CURRENT_TARGET: $(Q)"\n'
+            'if [[ -f $JRN/original.txt ]]; then echo "JOURNAL: $(cat $JRN/original.txt)"; else echo JOURNAL_ABSENT; fi\n'
+            "echo 'CU6979 HOMEKEY STATUS COMPLETE'\n"
+        )
+    if operation == "apply":
+        if not target_app or not all(c.isalnum() or c in "._-" for c in target_app):
+            raise ValueError("cu6979-homekey apply requires a valid --target")
+        return guards + head + (
+            f"APP={target_app}\n"
+            'cur=$(Q)\n'
+            f'[[ $cur == "{HOMEKEY_ORIG_TARGET}" || $cur == "package:$APP" || -f "$JRN/original.txt" ]] || {{ echo "unexpected current Home-key target: $cur (refusing)" >&2; exit 1; }}\n'
+            'mkdir -p "$JRN"\n'
+            f'[[ -f $JRN/original.txt ]] || printf "%s" "$cur" > "$JRN/original.txt"\n'
+            # Point the row at our app AND clear the csfs-specific args (notably
+            # __NO_RAISE_WINDOW:enable, which stops our window being raised on Home).
+            f"APPLYARGS='{apply_args}'\n"
+            'sqlite3 -bail "$DB" "BEGIN IMMEDIATE; UPDATE key_filter SET target_selector=\'package:$APP\', args=\'$APPLYARGS\' '
+            'WHERE appid=\'$OWNER\' AND key=\'$KEY\' AND target_selector=\'$cur\'; COMMIT;" '
+            '|| { echo "key_filter update failed" >&2; exit 1; }\n'
+            'new=$(Q); echo "NEW_TARGET: $new"\n'
+            'newargs=$(sqlite3 -readonly "$DB" "SELECT args FROM key_filter WHERE appid=\'$OWNER\' AND key=\'$KEY\';"); echo "NEW_ARGS: [$newargs]"\n'
+            f'[[ $new == "package:$APP" ]] || {{ echo "readback mismatch: $new" >&2; exit 1; }}\n'
+            + notify +
+            "echo 'CU6979 HOMEKEY APPLY COMPLETE'\n"
+        )
+    # restore
+    return guards + head + (
+        '[[ -f $JRN/original.txt ]] || { echo "no homekey journal; nothing to restore" >&2; exit 1; }\n'
+        'orig=$(cat "$JRN/original.txt")\n'
+        '[[ -n $orig ]] || { echo "empty homekey journal" >&2; exit 1; }\n'
+        'cur=$(Q)\n'
+        'sqlite3 -bail "$DB" "BEGIN IMMEDIATE; UPDATE key_filter SET target_selector=\'$orig\', args=\'' + HOMEKEY_ORIG_ARGS + '\' '
+        'WHERE appid=\'$OWNER\' AND key=\'$KEY\' AND target_selector=\'$cur\'; COMMIT;" '
+        '|| { echo "key_filter restore failed" >&2; exit 1; }\n'
+        'echo "RESTORED_TARGET: $(Q)"\n'
+        + notify +
+        "echo 'CU6979 HOMEKEY RESTORE COMPLETE'\n"
+    )
+
+
+def render_persist_audit() -> str:
+    return _cu6979_guards() + (
+        "echo 'SYSTEMD UNIT SEARCH PATH'\n"
+        "systemctl show -p UnitPath 2>&1 | tr ' ' '\\n' | sed 's/^UnitPath=//' | grep -E '^/' || true\n"
+        "echo 'MOUNTS'\n"
+        'awk \'$2=="/"||$2=="/usr"||$2=="/etc"||$2=="/opt"||$2=="/var"{print "MOUNT",$2,$1,$4}\' /proc/mounts\n'
+        "echo 'UNIT DIR WRITABILITY'\n"
+        'for d in /etc/systemd/system /usr/lib/systemd/system /opt/etc/systemd/system /var/lib/systemd /etc/systemd/system/starter.target.wants /etc/systemd/system/multi-user.target.wants; do '
+        'if [ -e "$d" ]; then printf "DIR %s " "$d"; stat -c "%A %u:%g" "$d"; else echo "ABSENT $d"; fi; done\n'
+        'echo "ETC MOUNT"; findmnt -T /etc 2>/dev/null || echo none\n'
+        "echo 'TEST WRITE /etc/systemd/system'\n"
+        'if ( : > /etc/systemd/system/.cu6979-wtest 2>/dev/null ); then echo "ETC_SYSTEMD_WRITABLE yes"; rm -f /etc/systemd/system/.cu6979-wtest; else echo "ETC_SYSTEMD_WRITABLE no"; fi\n'
+        "echo 'GENERATORS'\n"
+        'ls -1 /usr/lib/systemd/system-generators 2>/dev/null | head; ls -1 /etc/systemd/system-generators 2>/dev/null | head\n'
+        "echo 'UNITS WITH /opt ExecStart (writable-script leverage)'\n"
+        "grep -rlE 'ExecStart=.*/opt/' /usr/lib/systemd/system /etc/systemd/system 2>/dev/null | head\n"
+        "echo 'STARTER TARGET WANTS'\n"
+        'ls -1 /usr/lib/systemd/system/starter.target.wants 2>/dev/null | head -40\n'
+        "echo 'CU6979 PERSIST AUDIT COMPLETE'\n"
+    )
+
+
+def render_aot_probe() -> str:
+    return _cu6979_guards() + (
+        "echo 'DOTNET/AOT TOOLS in /usr/bin'\n"
+        "ls -1 /usr/bin 2>/dev/null | grep -iE 'dotnet|nitool|crossgen|r2r|aot' || echo none\n"
+        "echo 'dotnettool present?'\n"
+        "[ -x /usr/bin/dotnettool ] && echo yes || echo no\n"
+        "echo 'FACTORY NATIVE IMAGE (SelfDiagnosis moved-aside)'\n"
+        "ls -la /opt/usr/apps/com.samsung.SelfDiagnosis/bin/.native_image.quiet-disabled 2>/dev/null || echo none\n"
+        "echo 'REFERENCE AOT (aov-dashboard .native_image)'\n"
+        "ls -la /opt/usr/apps/com.samsung.tv.aov-dashboard/bin/.native_image 2>/dev/null | head || echo none\n"
+        "echo 'SELFDIAG MANIFEST'\n"
+        "for p in /usr/share/packages/com.samsung.SelfDiagnosis.xml /opt/share/packages/com.samsung.SelfDiagnosis.xml; do if [ -f \"$p\" ]; then echo \"PATH $p\"; cat \"$p\"; fi; done\n"
+        "echo 'DEMO-PLAYER MANIFEST ui-application'\n"
+        "for p in /usr/share/packages/com.samsung.tv.demo-player.xml; do if [ -f \"$p\" ]; then cat \"$p\"; fi; done\n"
+        "echo 'CU6979 AOT PROBE COMPLETE'\n"
+    )
+
+
+def render_aot_generate() -> str:
+    return _cu6979_guards() + (
+        "BIN=/opt/usr/apps/com.samsung.SelfDiagnosis/bin\n"
+        'setcap cap_mac_admin,cap_mac_override,cap_setgid,cap_setpcap,cap_setuid,cap_sys_chroot,cap_sys_ptrace,cap_sys_nice,cap_sys_admin=ei /usr/bin/dotnet-launcher 2>/dev/null || true\n'
+        'rm -rf "$BIN/.native_image" 2>/dev/null || true\n'
+        'kill $(pgrep -f SelfDiagnosis.dll) 2>/dev/null || true; sleep 1\n'
+        ': > /var/tmp/qh_ni.log\n'
+        # crossgen takes minutes; run it detached in PID1 ns so it survives the root session.
+        "setsid nsenter --mount=/proc/1/ns/mnt /bin/sh -c 'export DOTNET_SYSTEM_GLOBALIZATION_INVARIANT=1; export MIC_CROSSGEN2_ENABLED=1; cd /opt/usr/apps/com.samsung.SelfDiagnosis/bin; echo START_NI_DLL >> /var/tmp/qh_ni.log; /usr/bin/dotnettool --ni-dll /opt/usr/apps/com.samsung.SelfDiagnosis/bin/SelfDiagnosis.dll >> /var/tmp/qh_ni.log 2>&1; echo \"QH_NI_DONE rc=$?\" >> /var/tmp/qh_ni.log' </dev/null >/dev/null 2>&1 &\n"
+        'sleep 3\n'
+        "echo 'NI generation started in background (poll with cu6979-aot-status)'\n"
+        'tail -5 /var/tmp/qh_ni.log 2>/dev/null || true\n'
+        "echo 'CU6979 AOT GENERATE COMPLETE'\n"
+    )
+
+
+def render_homelog() -> str:
+    # Read-only: tail any saved Home-press dlog capture.
+    # NOTE: the original body of this diagnostic was not preserved -- this slot was
+    # reused transiently as a command vehicle during an unrelated 2026-12-12 session.
+    # This is a minimal read-only reconstruction; reimplement the capture if needed.
+    s = _cu6979_guards()
+    s += "echo '[cu6979-homelog] read-only reconstructed stub; original capture body not preserved'\n"
+    s += "for f in /tmp/cu6979-home*.dlog /opt/usr/home/owner/share/cu6979-home*.log; do [ -f \"$f\" ] && { echo \"== $f ==\"; tail -n 200 \"$f\"; }; done 2>/dev/null || true\n"
+    s += "echo 'CU6979 HOMELOG COMPLETE'\n"
+    return s
+
+
+def render_dlogcap(pkg_id: str) -> str:
+    safe = "".join(c for c in pkg_id if c.isalnum() or c in ".-_")
+    s = _cu6979_guards()
+    s += 'dlogutil -c 2>/dev/null || true\n'
+    s += f'app_launcher -s {safe} 2>&1 | head -1 || true\n'
+    s += 'sleep 6\n'
+    s += 'echo "=== crash dirs ==="; for d in /opt/usr/share/crash/dump /var/log/dump /opt/usr/data/crash /opt/share/crash /var/crash; do [ -d "$d" ] && { echo "DIR $d"; ls -t "$d" | head -3; }; done; true\n'
+    s += 'echo "=== dlog (all, tail) ==="; dlogutil -d 2>/dev/null | tail -60 || true\n'
+    s += "echo 'CU6979 DLOGCAP COMPLETE'\n"
+    return s
+
+
+def render_ni_uninstall(pkg_id: str, exec_name: str) -> str:
+    safe = "".join(c for c in pkg_id if c.isalnum() or c in ".-_")
+    ex = "".join(c for c in exec_name if c.isalnum() or c in ".-_")
+    BIN = f"/opt/usr/apps/{safe}/bin"
+    JRN = "/opt/usr/share/quiet-tizen-cu6979/ni-install"
+    s = _cu6979_guards()
+    s += f'app_launcher -t {safe} 2>/dev/null || true\n'
+    s += f'rm -rf "{BIN}/.native_image"\n'
+    s += f'[[ -f "{JRN}/{ex}.dll.orig" ]] && cp -a "{JRN}/{ex}.dll.orig" "{BIN}/{ex}.dll" && echo "restored IL dll" || echo "no backup to restore"\n'
+    s += f'echo "DLL_SHA $(sha256sum {BIN}/{ex}.dll | cut -d\\  -f1)"\n'
+    s += f'ls -la "{BIN}" | head\n'
+    s += f'app_launcher -s {safe} 2>&1 | head -1 || true\n'
+    s += 'sleep 5\n'
+    s += f'echo "=== running? ==="; app_launcher -r 2>/dev/null | grep -i {safe} || echo "NOT running"\n'
+    s += 'echo "=== QH state ==="; tail -3 /tmp/quiet-home-state.txt 2>/dev/null || echo "no state file"\n'
+    s += "echo 'CU6979 NI UNINSTALL COMPLETE'\n"
+    return s
+
+
+def render_maps(pkg_id: str) -> str:
+    safe = "".join(c for c in pkg_id if c.isalnum() or c in ".-_")
+    s = _cu6979_guards()
+    s += f'P=$(ps aux 2>/dev/null | grep "{safe}/bin/CinemaGraphApp.dll" | grep -v grep | grep -v archive | awk "{{print \\$2}}" | head -1); echo "PID=$P"\n'
+    s += 'if [ -n "$P" ]; then\n'
+    s += '  echo "=== native_image mapped? ==="; grep -i "native_image" /proc/$P/maps 2>/dev/null | head -3 || echo "NI NOT mapped"\n'
+    s += '  echo "=== IL dll mapped? ==="; grep -iE "bin/CinemaGraphApp.dll" /proc/$P/maps 2>/dev/null | head -3 || echo "IL not in maps"\n'
+    s += '  echo "=== any .ni.dll mapped ==="; grep -i "\\.ni\\.dll" /proc/$P/maps 2>/dev/null | sed "s#.*/##" | sort -u | head\n'
+    s += 'else echo "no live process"; fi\n'
+    s += "echo 'CU6979 MAPS COMPLETE'\n"
+    return s
+
+
+def render_overlay_home(app_id: str) -> str:
+    safe = "".join(c for c in app_id if c.isalnum() or c in ".-_")
+    s = _cu6979_guards()
+    s += 'echo "BEFORE overlay_home_appid=$(vconftool get -f db/appfw/overlay_home_appid 2>/dev/null | sed -n \'s/.*value = //p\')"\n'
+    s += 'vconftool set -f -t string db/appfw/overlay_home_appid "%s" 2>&1 | head -1 || true\n' % safe
+    s += 'echo "AFTER overlay_home_appid=$(vconftool get -f db/appfw/overlay_home_appid 2>/dev/null | sed -n \'s/.*value = //p\')"\n'
+    s += "echo 'CU6979 OVERLAY HOME COMPLETE'\n"
+    return s
+
+
+APPPRELOAD_JRN = "/opt/usr/share/quiet-tizen-cu6979/app-preload-01"
+
+
+def render_app_preload(operation: str, app_id: str) -> str:
+    if operation not in {"apply", "restore", "status"}:
+        raise ValueError("app-preload op must be apply/restore/status")
+    safe = "".join(c for c in app_id if c.isalnum() or c in ".-_")
+    DB = "/opt/dbspace/.pkgmgr_parser.db"
+    JRN = APPPRELOAD_JRN
+    s = _cu6979_guards()
+    s += f'DB={DB}\nJRN={JRN}\nAPP={safe}\n'
+    s += '[[ -f $DB && ! -L $DB ]] || { echo "parser db missing/unsafe" >&2; exit 1; }\n'
+    s += 'Q(){ sqlite3 -readonly "$DB" "SELECT app_preload FROM package_app_info WHERE app_id=\'$APP\';"; }\n'
+    if operation == "status":
+        s += 'echo "app_preload=$(Q)"\n'
+        s += '[[ -f $JRN/original.txt ]] && echo "JOURNAL=$(cat $JRN/original.txt)" || echo JOURNAL_ABSENT\n'
+        s += "echo 'CU6979 APP-PRELOAD STATUS COMPLETE'\n"
+        return s
+    if operation == "apply":
+        s += 'cur=$(Q); echo "BEFORE app_preload=$cur"\n'
+        s += '[[ $cur == true || $cur == false ]] || { echo "unexpected app_preload: $cur" >&2; exit 1; }\n'
+        s += 'mkdir -p "$JRN"; [[ -f $JRN/original.txt ]] || printf "%s" "$cur" > "$JRN/original.txt"\n'
+        s += 'sqlite3 -bail "$DB" "BEGIN IMMEDIATE; UPDATE package_app_info SET app_preload=\'true\' WHERE app_id=\'$APP\'; COMMIT;" || { echo "update failed" >&2; exit 1; }\n'
+        s += 'echo "AFTER app_preload=$(Q)"\n'
+        s += "echo 'CU6979 APP-PRELOAD APPLY COMPLETE'\n"
+        return s
+    s += '[[ -f $JRN/original.txt ]] || { echo "no journal" >&2; exit 1; }\n'
+    s += 'orig=$(cat $JRN/original.txt)\n'
+    s += 'sqlite3 -bail "$DB" "BEGIN IMMEDIATE; UPDATE package_app_info SET app_preload=\'$orig\' WHERE app_id=\'$APP\'; COMMIT;" || { echo "restore failed" >&2; exit 1; }\n'
+    s += 'echo "RESTORED app_preload=$(Q)"\n'
+    s += "echo 'CU6979 APP-PRELOAD RESTORE COMPLETE'\n"
+    return s
+
+
+def render_cleanframe_probe() -> str:
+    s = _cu6979_guards()
+    s += "echo '=== supported aux hints (QH dump) ==='\n"
+    s += "cat /opt/usr/home/owner/data/quiet-home-auxhints.txt 2>/dev/null || echo 'NO DUMP FILE'\n"
+    s += "echo 'CU6979 CLEANFRAME PROBE COMPLETE'\n"
+    return s
+
+
+def render_qhps(pkg_id: str) -> str:
+    safe = "".join(c for c in pkg_id if c.isalnum() or c in ".-_")
+    s = _cu6979_guards()
+    # Read-only: no launch, no sleep. Show pid/uptime/state for the host's process.
+    s += 'echo "=== ps for %s (pid etimes stat) ==="\n' % safe
+    s += 'ps -eo pid,ppid,etimes,stat,args 2>/dev/null | grep -F "/opt/usr/apps/%s/bin/" | grep -v grep || echo "NOT RUNNING"\n' % safe
+    s += 'echo "=== amd running list (R=running F=frozen/suspended) ==="\n'
+    s += 'amd_session_agent --list 2>/dev/null | grep -iE "%s|SelfDiag" || app_launcher -r 2>/dev/null | grep -iE "%s|SelfDiag" || echo "no list"\n' % (safe, safe)
+    s += "echo 'CU6979 QHPS COMPLETE'\n"
+    return s
+
+
+def render_runstate(pkg_id: str) -> str:
+    safe = "".join(c for c in pkg_id if c.isalnum() or c in ".-_")
+    s = _cu6979_guards()
+    s += f'app_launcher -s {safe} 2>&1 | head -1 || true\n'
+    s += 'sleep 50\n'
+    s += 'echo "=== app_launcher -r raw ==="; app_launcher -r 2>&1 | head -40 || true\n'
+    s += 'echo "=== ps dotnet/cinema ==="; ps aux 2>/dev/null | grep -iE "cinema|dotnet|quiet" | grep -v grep || echo "no matching proc"\n'
+    s += f'echo "=== dll label ==="; chsmack /opt/usr/apps/{safe}/bin/CinemaGraphApp.dll 2>/dev/null || true\n'
+    s += "echo 'CU6979 RUNSTATE COMPLETE'\n"
+    return s
+
+
+def render_timed_launch(pkg_id: str) -> str:
+    safe = "".join(c for c in pkg_id if c.isalnum() or c in ".-_")
+    s = _cu6979_guards()
+    s += f'app_launcher -t {safe} 2>/dev/null || true\n'
+    s += 'sleep 2\n'
+    s += 'rm -f /tmp/quiet-home-state.txt\n'
+    s += 'T0=$(date +%s)\n'
+    s += f'app_launcher -s {safe} 2>&1 | head -1 || true\n'
+    s += 'ELAPSED=""\n'
+    s += f'for i in $(seq 1 85); do\n'
+    s += f'  if app_launcher -r 2>/dev/null | grep -qi {safe}; then ELAPSED=$(( $(date +%s) - T0 )); break; fi\n'
+    s += '  sleep 1\n'
+    s += 'done\n'
+    s += 'if [ -n "$ELAPSED" ]; then echo "QH_STARTED_IN ${ELAPSED}s"; else echo "QH_DID_NOT_START within 85s"; fi\n'
+    s += 'tail -2 /tmp/quiet-home-state.txt 2>/dev/null || true\n'
+    s += "echo 'CU6979 TIMED LAUNCH COMPLETE'\n"
+    return s
+
+
+def render_crashprobe(pkg_id: str, exec_name: str) -> str:
+    safe = "".join(c for c in pkg_id if c.isalnum() or c in ".-_")
+    ex = "".join(c for c in exec_name if c.isalnum() or c in ".-_")
+    s = _cu6979_guards()
+    s += f'echo "=== launch now ==="; app_launcher -s {safe} 2>&1 | head -3 || true\n'
+    s += 'sleep 4\n'
+    s += f'echo "=== running? ==="; app_launcher -r 2>/dev/null | grep -i {safe} || echo "NOT in running list"\n'
+    s += 'echo "=== QH state file ==="; tail -5 /tmp/quiet-home-state.txt 2>/dev/null || echo "no state file"\n'
+    s += 'echo "=== recent crash dumps ==="; ls -t /opt/usr/share/crash/dump 2>/dev/null | head -5 || ls -t /var/log/crash 2>/dev/null | head -5 || echo "no crash dir"\n'
+    s += ('echo "=== crash info ==="; D=$(ls -dt /opt/usr/share/crash/dump/*CinemaGraph* 2>/dev/null | head -1); '
+          'if [ -n "$D" ]; then echo "$D"; for i in "$D"/*.info; do head -45 "$i"; done; else echo none; fi\n')
+    s += 'echo "=== dlog tail ==="; dlogutil -d 2>/dev/null | grep -iE "CinemaGraph|DOTNET|coreclr|R2R|crossgen|readytorun|FATAL|SIGSEGV|Exception" | tail -25 || echo "no dlog"\n'
+    s += "echo 'CU6979 CRASHPROBE COMPLETE'\n"
+    return s
+
+
+def render_ni_install(pkg_id: str, exec_name: str) -> str:
+    safe = "".join(c for c in pkg_id if c.isalnum() or c in ".-_")
+    ex = "".join(c for c in exec_name if c.isalnum() or c in ".-_")
+    BIN = f"/opt/usr/apps/{safe}/bin"
+    SRC = "/opt/usr/home/owner/share/tmp/sdk_tools"
+    JRN = "/opt/usr/share/quiet-tizen-cu6979/ni-install"
+    s = _cu6979_guards()
+    s += f'[[ -f "{SRC}/{ex}.ni.dll" ]] || {{ echo "pushed ni.dll missing" >&2; exit 1; }}\n'
+    s += f'app_launcher -t {safe} 2>/dev/null || true\n'
+    s += f'mkdir -p "{JRN}"\n'
+    # Backup original IL dll once.
+    s += f'[[ -f "{JRN}/{ex}.dll.orig" ]] || cp -a "{BIN}/{ex}.dll" "{JRN}/{ex}.dll.orig"\n'
+    s += f'LBL=$(chsmack "{BIN}/{ex}.dll" 2>/dev/null | sed -n "s/.*access=\\"\\([^\\"]*\\)\\".*/\\1/p"); echo "LABEL=$LBL"\n'
+    # Overwrite IL dll with the exact local build (guarantee MVID match), add NI.
+    s += f'[[ -f "{SRC}/{ex}.dll" ]] && cp -a "{SRC}/{ex}.dll" "{BIN}/{ex}.dll"\n'
+    s += f'mkdir -p "{BIN}/.native_image"\n'
+    s += f'cp -a "{SRC}/{ex}.ni.dll" "{BIN}/.native_image/{ex}.ni.dll"\n'
+    s += f'chown 201:root "{BIN}/{ex}.dll" "{BIN}/.native_image" "{BIN}/.native_image/{ex}.ni.dll" 2>/dev/null || true\n'
+    s += f'chmod 755 "{BIN}/.native_image"; chmod 644 "{BIN}/.native_image/{ex}.ni.dll" "{BIN}/{ex}.dll"\n'
+    s += f'[[ -n "$LBL" ]] && chsmack -a "$LBL" "{BIN}/.native_image/{ex}.ni.dll" "{BIN}/{ex}.dll" 2>/dev/null || true\n'
+    s += f'echo "DLL_SHA $(sha256sum {BIN}/{ex}.dll | cut -d\\  -f1)"\n'
+    s += f'echo "NI_SHA  $(sha256sum {BIN}/.native_image/{ex}.ni.dll | cut -d\\  -f1)"\n'
+    s += f'ls -la "{BIN}/.native_image"\n'
+    s += f'chsmack "{BIN}/.native_image/{ex}.ni.dll"\n'
+    s += "echo 'CU6979 NI INSTALL COMPLETE'\n"
+    return s
+
+
+def render_crossgen_staged(pkg_id: str, exec_name: str) -> str:
+    safe = "".join(c for c in pkg_id if c.isalnum() or c in ".-_")
+    ex = "".join(c for c in exec_name if c.isalnum() or c in ".-_")
+    BIN = f"/opt/usr/apps/{safe}/bin"
+    RT = "/usr/share/dotnet/shared/Microsoft.NETCore.App/6.0.9"
+    CGSRC = RT + "/crossgen2"
+    WORK = "/opt/usr/share/quiet-tizen-cu6979/cg-work"
+    LOG = f"/var/tmp/cg_{safe}.log"
+    s = _cu6979_guards()
+    s += (f'[[ -x /usr/bin/dotnet-launcher ]] && setcap '
+          'cap_mac_admin,cap_mac_override,cap_setgid,cap_setpcap,cap_setuid,'
+          'cap_sys_chroot,cap_sys_ptrace,cap_sys_nice,cap_sys_admin=ei '
+          '/usr/bin/dotnet-launcher 2>/dev/null || true\n')
+    s += f'app_launcher -t {safe} 2>/dev/null || true\n'
+    # Stage crossgen2 + the device ARM JIT under the name crossgen2 expects.
+    s += f'rm -rf "{WORK}"; mkdir -p "{WORK}"\n'
+    s += f'cp -a "{CGSRC}/"*.dll "{WORK}/"\n'
+    s += f'cp -a "{CGSRC}/libjitinterface_arm.so" "{WORK}/"\n'
+    s += f'cp -a "{RT}/libclrjit.so" "{WORK}/libclrjit_unix_arm_arm.so"\n'
+    s += f'chmod 755 "{WORK}/"*.so\n'
+    s += f'mkdir -p "{BIN}/.native_image"\n'
+    s += f'rm -f "{LOG}"\n'
+    s += f'LBL=$(chsmack "{BIN}/{ex}.dll" 2>/dev/null | sed -n "s/.*access=\\"\\([^\\"]*\\)\\".*/\\1/p"); echo "LABEL=$LBL" >> "{LOG}"\n'
+    cmd = (
+        'export DOTNET_ROOT=/usr/share/dotnet; '
+        'export DOTNET_SYSTEM_GLOBALIZATION_INVARIANT=1; '
+        f'export LD_LIBRARY_PATH={WORK}:{RT}; '
+        f'echo "WORK LISTING:" >> {LOG}; ls -la {WORK} >> {LOG} 2>&1; '
+        f'echo START >> {LOG}; '
+        f'/usr/bin/dotnet {WORK}/crossgen2.dll '
+        '--targetarch arm --targetos linux -O '
+        '--reference:"/usr/share/dotnet.tizen/netcoreapp/*.dll" '
+        '--reference:"/usr/share/dotnet.tizen/framework/*.dll" '
+        f'--reference:"{BIN}/*.dll" '
+        f'--out:"{BIN}/.native_image/{ex}.ni.dll" '
+        f'"{BIN}/{ex}.dll" >> {LOG} 2>&1; '
+        f'echo "CG_DONE rc=$?" >> {LOG}; '
+        f'[[ -n "$LBL" ]] && chsmack -a "$LBL" "{BIN}/.native_image/{ex}.ni.dll" 2>/dev/null; '
+        f'ls -la "{BIN}/.native_image" >> {LOG} 2>&1'
+    )
+    s += "setsid nsenter --mount=/proc/1/ns/mnt /bin/sh -c '" + cmd + "' </dev/null >/dev/null 2>&1 &\n"
+    s += "echo 'CU6979 CROSSGEN STAGED STARTED'\n"
+    return s
+
+
+def render_crossgen_direct(pkg_id: str, exec_name: str) -> str:
+    safe = "".join(c for c in pkg_id if c.isalnum() or c in ".-_")
+    ex = "".join(c for c in exec_name if c.isalnum() or c in ".-_")
+    BIN = f"/opt/usr/apps/{safe}/bin"
+    CG = "/usr/share/dotnet/shared/Microsoft.NETCore.App/6.0.9/crossgen2/crossgen2.dll"
+    LOG = f"/var/tmp/cg_{safe}.log"
+    s = _cu6979_guards()
+    s += (f'[[ -x /usr/bin/dotnet-launcher ]] && setcap '
+          'cap_mac_admin,cap_mac_override,cap_setgid,cap_setpcap,cap_setuid,'
+          'cap_sys_chroot,cap_sys_ptrace,cap_sys_nice,cap_sys_admin=ei '
+          '/usr/bin/dotnet-launcher 2>/dev/null || true\n')
+    s += f'app_launcher -t {safe} 2>/dev/null || true\n'
+    s += f'mkdir -p "{BIN}/.native_image"\n'
+    s += f'rm -f "{LOG}"\n'
+    # Reference label (SMACK) of the original dll, to relabel the NI afterward.
+    s += f'LBL=$(chsmack "{BIN}/{ex}.dll" 2>/dev/null | sed -n "s/.*access=\\"\\([^\\"]*\\)\\".*/\\1/p"); echo "LABEL=$LBL" >> "{LOG}"\n'
+    # Detached inline crossgen2: targets arm/linux; references the whole TizenFX +
+    # netcoreapp set (crossgen2 expands the *.dll wildcards itself).
+    cmd = (
+        'export DOTNET_ROOT=/usr/share/dotnet; '
+        'export DOTNET_SYSTEM_GLOBALIZATION_INVARIANT=1; '
+        f'echo START >> {LOG}; '
+        f'/usr/bin/dotnet {CG} '
+        '--targetarch arm --targetos linux -O '
+        '--reference:"/usr/share/dotnet.tizen/netcoreapp/*.dll" '
+        '--reference:"/usr/share/dotnet.tizen/framework/*.dll" '
+        f'--reference:"{BIN}/*.dll" '
+        f'--out:"{BIN}/.native_image/{ex}.ni.dll" '
+        f'"{BIN}/{ex}.dll" >> {LOG} 2>&1; '
+        f'echo "CG_DONE rc=$?" >> {LOG}; '
+        f'[[ -n "$LBL" ]] && chsmack -a "$LBL" "{BIN}/.native_image/{ex}.ni.dll" 2>/dev/null; '
+        f'ls -la "{BIN}/.native_image" >> {LOG} 2>&1'
+    )
+    s += "setsid nsenter --mount=/proc/1/ns/mnt /bin/sh -c '" + cmd + "' </dev/null >/dev/null 2>&1 &\n"
+    s += "echo 'CU6979 CROSSGEN DIRECT STARTED'\n"
+    return s
+
+
+def render_pkg_ni_generate(pkg_id: str) -> str:
+    safe = "".join(c for c in pkg_id if c.isalnum() or c in ".-_")
+    s = _cu6979_guards()
+    s += f'PKG={safe}\n'
+    s += 'BIN=/opt/usr/apps/$PKG/bin\n'
+    s += 'LOG=/var/tmp/ni_$PKG.log\n'
+    # Full capability set + patchelf, exactly as the factory dotnet-run-ni.sh does.
+    s += ('[[ -x /usr/bin/dotnet-launcher ]] && setcap '
+          'cap_mac_admin,cap_mac_override,cap_setgid,cap_setpcap,cap_setuid,'
+          'cap_sys_chroot,cap_sys_ptrace,cap_sys_nice,cap_sys_admin=ei '
+          '/usr/bin/dotnet-launcher 2>/dev/null || true\n')
+    s += 'app_launcher -t $PKG 2>/dev/null || true\n'
+    s += 'rm -f "$LOG"\n'
+    # Detached: crossgen can exceed the 180s command budget; run it under setsid in
+    # the global mount namespace and log, so we can poll with cu6979-ni-check.
+    # IMPORTANT: --no-pipeline forces INLINE crossgen (the factory script's path);
+    # without it, --ni-pkg only enqueues to the aot-manager daemon, which is absent.
+    s += ("setsid nsenter --mount=/proc/1/ns/mnt /bin/sh -c '"
+          "export DOTNET_SYSTEM_GLOBALIZATION_INVARIANT=1; export MIC_CROSSGEN2_ENABLED=1; "
+          "echo START >> $LOG_X; /usr/bin/dotnettool --ni-pkg $PKG_X --no-pipeline >> $LOG_X 2>&1; "
+          "echo \"NI_DONE rc=$?\" >> $LOG_X; ls -la /opt/usr/apps/$PKG_X/bin/.native_image >> $LOG_X 2>&1' </dev/null >/dev/null 2>&1 &\n")
+    # substitute the placeholders (avoid shell expanding $LOG/$PKG inside single quotes)
+    s = s.replace("$LOG_X", "/var/tmp/ni_"+safe+".log").replace("$PKG_X", safe)
+    s += "echo 'CU6979 PKG NI GENERATE STARTED'\n"
+    return s
+
+
+def render_cg_log(pkg_id: str) -> str:
+    safe = "".join(c for c in pkg_id if c.isalnum() or c in ".-_")
+    s = _cu6979_guards()
+    s += "echo '=== clrjit libs ==='; find /usr/share/dotnet -name 'libclrjit*.so' 2>/dev/null | head; find /usr /opt -name '*clrjit*arm*' 2>/dev/null | head\n"
+    s += "echo '=== runtime dir libs ==='; ls /usr/share/dotnet/shared/Microsoft.NETCore.App/6.0.9/ | grep -iE 'clrjit|libjit|libcoreclr' \n"
+    s += "echo '=== crossgen2 dir full ==='; ls -la /usr/share/dotnet/shared/Microsoft.NETCore.App/6.0.9/crossgen2/\n"
+    s += "echo '=== libclrjit NEEDED deps ==='; readelf -d /usr/share/dotnet/shared/Microsoft.NETCore.App/6.0.9/libclrjit.so 2>/dev/null | grep -iE 'NEEDED|RPATH|RUNPATH' || echo 'no readelf'\n"
+    s += "echo '=== ldd libclrjit (unresolved?) ==='; LD_LIBRARY_PATH=/usr/share/dotnet/shared/Microsoft.NETCore.App/6.0.9 ldd /usr/share/dotnet/shared/Microsoft.NETCore.App/6.0.9/libclrjit.so 2>&1 | grep -iE 'not found|=>' | head -30 || echo 'no ldd'\n"
+    s += f'echo "=== cg log ==="; cat /var/tmp/cg_{safe}.log 2>/dev/null || echo "NO CG LOG FILE"\n'  
+    s += f'echo "=== .native_image ==="; ls -la /opt/usr/apps/{safe}/bin/.native_image 2>/dev/null || echo "no dir"\n'
+    s += "echo 'CU6979 CG LOG COMPLETE'\n"
+    return s
+
+
+def render_ni_check(app_id: str) -> str:
+    safe = "".join(c for c in app_id if c.isalnum() or c in ".-_")
+    s = _cu6979_guards() + f'BIN=/opt/usr/apps/{safe}/bin\n'
+    s += 'echo "BIN=$BIN"; ls -la "$BIN" 2>&1 | head -40\n'
+    s += 'echo "--- .native_image ---"; ls -la "$BIN/.native_image" 2>&1 | head -40 || true\n'
+    s += 'echo "--- any *.ni.dll ---"; find "/opt/usr/apps/'+safe+'" -name "*.ni.dll" 2>/dev/null | head || echo none\n'
+    s += 'echo "--- .native_image_tmp ---"; ls -la "$BIN/.native_image_tmp" 2>&1 | head || true\n'
+    s += f'echo "--- crossgen log /var/tmp/ni_{safe}.log ---"; tail -30 "/var/tmp/ni_{safe}.log" 2>/dev/null || echo "no log"\n'
+    s += "echo 'CU6979 NI CHECK COMPLETE'\n"
+    return s
+
+
+def render_aot_inspect() -> str:
+    s = _cu6979_guards()
+    s += "echo '=== dotnet hosts ==='; ls -la /usr/bin/dotnet /usr/bin/corerun /usr/bin/corerun 2>/dev/null; find /usr/share/dotnet -maxdepth 3 \\( -name corerun -o -name dotnet -o -name apphost -o -name singlefilehost -o -name crossgen2 \\) -type f 2>/dev/null | head\n"
+    s += "echo '=== crossgen2 as native exe? ==='; file /usr/share/dotnet/shared/Microsoft.NETCore.App/6.0.9/crossgen2 2>/dev/null; ls /usr/share/dotnet/shared/Microsoft.NETCore.App/6.0.9/ | head -40\n"
+    s += "echo '=== dotnet-launcher ==='; file /usr/bin/dotnet-launcher 2>/dev/null; ls -la /usr/share/dotnet_dummy 2>/dev/null | head\n"
+    s += "echo '=== libcoreclr + host near crossgen ==='; ls /usr/share/dotnet/shared/Microsoft.NETCore.App/6.0.9/ | grep -iE 'clr|host|run|dll$' | head\n"
+    s += "echo '=== END HOSTPROBE ==='\n"
+    s += "echo '=== dotnettool file type ==='; file /usr/bin/dotnettool; head -c 4 /usr/bin/dotnettool | xxd | head -1\n"
+    s += "echo '=== dotnettool contents (if script) ==='; if head -c 2 /usr/bin/dotnettool | grep -q '#!'; then cat /usr/bin/dotnettool; else echo '(binary) strings:'; strings /usr/bin/dotnettool | grep -iE 'crossgen|mic|/opt/usr/dotnet|native_image|ni-pkg|ni-dll|ni-dir|\\.dll|targetarch|inputbubble|--out|-r ' | head -60; fi\n"
+    s += "echo '=== crossgen2 arch ==='; file /usr/share/dotnet/shared/Microsoft.NETCore.App/6.0.9/crossgen2 2>/dev/null; ls -la /usr/share/dotnet/shared/Microsoft.NETCore.App/6.0.9/crossgen2* 2>/dev/null\n"
+    s += "echo '=== .aot-daemon dir ==='; ls -la /opt/usr/home/owner/share/.aot-daemon 2>/dev/null || echo 'no .aot-daemon'\n"
+    s += "echo '=== aot_queue.txt ==='; cat /opt/usr/home/owner/share/.aot-daemon/aot_queue.txt 2>/dev/null || echo '(empty/none)'\n"
+    s += "echo '=== aot-manager-pkglist usage ==='; strings /usr/bin/aot-manager-pkglist 2>/dev/null | grep -iE 'usage|aot_queue|--|add|append|pkg' | head -30\n"
+    s += "echo '=== dotnettool.log tail ==='; tail -30 /var/tmp/aot_log/dotnettool.log 2>/dev/null || tail -30 /var/tmp/aot_log 2>/dev/null || echo 'no aot_log'\n"
+    s += "echo '=== ARCH ==='; uname -m\n"
+    s += "echo '=== dotnet runtime arch (file) ==='; file /usr/share/dotnet/shared/Microsoft.NETCore.App/6.0.9/libcoreclr.so 2>/dev/null || true\n"
+    s += "echo '=== /opt/usr/dotnet (mic present?) ==='; ls -la /opt/usr/dotnet 2>/dev/null || echo 'no /opt/usr/dotnet'; ls -la /opt/usr/dotnet/mic 2>/dev/null || echo 'no mic dir'\n"
+    s += "echo '=== crossgen anywhere ==='; find /usr /opt -name 'crossgen2' -o -name 'crossgen' 2>/dev/null | head; file $(find /opt/usr/dotnet/mic/crossgen2 2>/dev/null) 2>/dev/null || true\n"
+    s += "echo '=== dotnet_flag seeds ==='; cat /etc/dotnet_flag.ini 2>/dev/null; echo '---'; cat /opt/etc/dotnet_flag.ini 2>/dev/null\n"
+    s += "echo '=== aot-manager timer/service ==='; cat /usr/lib/systemd/system/aot-manager-server.timer 2>/dev/null; echo '---svc---'; cat /usr/lib/systemd/system/aot-manager-server.service 2>/dev/null\n"
+    s += "echo '=== locate NI scripts/binaries ==='\n"
+    s += "find /usr -maxdepth 4 \\( -name 'dotnet-run-ni*.sh' -o -name '*run-ni*' -o -name 'crossgen2*' -o -name 'crossgen*' -o -name 'dotnettool*' -o -name 'aot-manager*' \\) 2>/dev/null | head -40 || true\n"
+    s += "echo '=== dotnet.tizen dirs ==='\n"
+    s += "ls -la /usr/share/dotnet.tizen 2>/dev/null | head || true\n"
+    s += "ls -la /usr/share/dotnet.tizen/netcoreapp 2>/dev/null | head || true\n"
+    s += "echo '=== cat dotnet-run-ni.sh ==='\n"
+    s += "cat /usr/bin/dotnet-run-ni.sh 2>/dev/null || find /usr -name 'dotnet-run-ni*.sh' -exec cat {} \\; 2>/dev/null | head -200 || echo 'not found'\n"
+    s += "echo '=== aot-manager binaries ==='\n"
+    s += "ls -la /usr/bin/*aot* /usr/bin/*crossgen* /usr/bin/dotnettool 2>/dev/null || true\n"
+    s += "echo 'CU6979 AOT INSPECT COMPLETE'\n"
+    return s
+
+
+def render_rw_test() -> str:
+    s = _cu6979_guards()
+    # Non-destructive: flip / to rw, read back the flag, flip back to ro. No writes.
+    s += "echo '=== remount / rw test (no writes) ==='; mount -o remount,rw / 2>&1; echo \"remount_rw_rc=$?\"; grep -E ' / ' /proc/mounts | head -1\n"
+    s += "echo '=== restore ro ==='; mount -o remount,ro / 2>&1; echo \"remount_ro_rc=$?\"; grep -E ' / ' /proc/mounts | head -1\n"
+    s += "echo '=== /mnt/systemrw contents ==='; ls -la /mnt/systemrw 2>/dev/null | head -40 || echo none\n"
+    s += "echo '=== overlay/bind config (how /etc/passwd gets bind-mounted) ==='; grep -rilE 'systemrw|bind|rwdir|rw-list|overlay' /etc/*.sh /usr/bin/*.sh /usr/share/*/*.sh 2>/dev/null | head; find /mnt/systemrw -maxdepth 2 2>/dev/null | head -30\n"
+    s += "echo 'CU6979 RW TEST COMPLETE'\n"
+    return s
+
+
+def render_rofs_probe() -> str:
+    s = _cu6979_guards()
+    s += "echo '=== mounts for / /usr /etc ==='; grep -E ' / | /usr | /etc ' /proc/mounts 2>/dev/null || cat /proc/mounts | grep -E 'subroot|vdfs' | head\n"
+    s += "echo '=== root block device ro flag ==='; for d in /dev/subroot1 /dev/root; do [ -e \"$d\" ] && { printf \"%s getro=\" \"$d\"; blockdev --getro \"$d\" 2>&1 || echo '?'; }; done\n"
+    s += "echo '=== dm-verity / mapper ==='; ls -la /dev/mapper 2>/dev/null || echo 'no mapper'; dmsetup ls 2>/dev/null || echo 'no dmsetup'; dmsetup table 2>/dev/null | head -5 || true\n"
+    s += "echo '=== fs type of / ==='; stat -f -c '%T' / 2>/dev/null; mount 2>/dev/null | grep -E ' on / | on /usr ' | head\n"
+    s += "echo '=== can we even see a writable system path? (sysroot overlays) ==='; grep -E 'overlay|ext4|vdfs|squash' /proc/mounts 2>/dev/null | head -20\n"
+    s += "echo 'CU6979 ROFS PROBE COMPLETE'\n"
+    return s
+
+
+def render_bootapps() -> str:
+    s = _cu6979_guards()
+    s += "echo '=== resident app processes ==='; ps aux 2>/dev/null | grep -oE '/opt/usr/apps/[^/ ]+|/usr/apps/[^/ ]+' | sort | uniq -c | sort -rn | head -40 || true\n"
+    s += "echo '=== bootseq-preload.target.wants ==='; ls /usr/lib/systemd/system/vdtizen-bootseq-preload.target.wants 2>/dev/null | head -60 || echo none\n"
+    s += "echo '=== preexec_list.txt ==='; cat /usr/share/aul/preexec_list.txt 2>/dev/null | head -60 || echo none\n"
+    s += "echo '=== how home.sidebar autostarts (systemd units) ==='; { grep -rl 'home.sidebar\\|home.media\\|contentservicemanager' /usr/lib/systemd/system /etc/systemd/system 2>/dev/null | head; } || true\n"
+    s += "echo '=== .wants on multi-user/boot targets mentioning home ==='; { ls /usr/lib/systemd/system/*.wants/ 2>/dev/null | grep -iE 'home|starter|amd|aul'; } | head -20 || true\n"
+    s += "echo '=== launchpad.conf ==='; cat /usr/share/aul/launchpad.conf 2>/dev/null | head -30 || true\n"
+    s += "echo 'CU6979 BOOTAPPS COMPLETE'\n"
+    return s
+
+
+def render_preload_inspect() -> str:
+    s = _cu6979_guards()
+    s += "echo '=== /usr/share/dotnet.tizen/preload ==='; ls -la /usr/share/dotnet.tizen/preload 2>/dev/null; for x in /usr/share/dotnet.tizen/preload/*; do echo \"--- $x\"; cat \"$x\" 2>/dev/null | head -40; done 2>/dev/null || true\n"
+    s += "echo '=== aul preload/boot lists ==='; { find /usr/share/aul /etc/aul 2>/dev/null | grep -iE 'preload|boot|launch'; } | head -20 || true\n"
+    s += "{ for x in $(find /usr/share/aul /etc/aul 2>/dev/null | grep -iE 'preload|boot|launch' | head -8); do echo \"--- $x\"; head -40 \"$x\" 2>/dev/null; done; } || true\n"
+    s += "echo '=== bootseq preload target wants ==='; { ls /usr/lib/systemd/system/vdtizen-bootseq-preload.target.wants 2>/dev/null; } | head -50 || true\n"
+    s += "echo '=== amd / starter boot-launch config ==='; { find /usr/share/amd /etc/amd /usr/share/starter 2>/dev/null | head -20; grep -rilE 'demo-player|SelfDiagnosis|CompHome|first_screen|home' /usr/share/amd 2>/dev/null | head; } || true\n"
+    s += "echo '=== apps auto-started now (resident uiapps) ==='; { ps aux 2>/dev/null | grep -oE '/opt/usr/apps/[^/]+|/usr/apps/[^/]+' | sort -u; } | head -40 || true\n"
+    s += "echo '=== any preload mention of appids ==='; { grep -rilE 'demo-player|SelfDiagnosis|CompHome|org.tizen.menu|quiethome' /usr/share/aul /etc/aul /usr/share/dotnet.tizen/preload /usr/share/amd 2>/dev/null; } | head || true\n"
+    s += "echo 'CU6979 PRELOAD INSPECT COMPLETE'\n"
+    return s
+
+
+def render_meta_probe() -> str:
+    s = _cu6979_guards() + "DB=/opt/dbspace/.pkgmgr_parser.db\n"
+    s += "echo 'metadata tables'; sqlite3 -readonly \"$DB\" '.tables' | tr ' ' '\\n' | grep -i metadata || true\n"
+    for app in ("com.samsung.tv.demo-player", "com.samsung.SelfDiagnosis"):
+        s += f'echo "=== {app} metadata ==="\n'
+        s += (f'sqlite3 -readonly -separator "|" "$DB" "SELECT md_key,md_value FROM package_app_app_metadata WHERE app_id=\'{app}\';" 2>&1 | grep -iE "aot|dotnet|background|resident|category" || echo "(none / table differs)"\n')
+    s += "echo 'CU6979 META PROBE COMPLETE'\n"
+    return s
+
+
+def render_aot_status() -> str:
+    return _cu6979_guards() + (
+        "BIN=/opt/usr/apps/com.samsung.SelfDiagnosis/bin\n"
+        'if pgrep -f "dotnettool" >/dev/null 2>&1 || pgrep -f crossgen >/dev/null 2>&1; then echo NI_RUNNING; else echo NI_NOT_RUNNING; fi\n'
+        "echo '--- qh_ni.log tail ---'\n"
+        'tail -20 /var/tmp/qh_ni.log 2>/dev/null || echo "no log"\n'
+        "echo '--- .native_image ---'\n"
+        'ls -la "$BIN/.native_image" 2>/dev/null || echo "none yet"\n'
+        'if [[ -f $BIN/.native_image/SelfDiagnosis.ni.dll ]]; then printf "NI_READY SelfDiagnosis.ni.dll "; stat -c %s "$BIN/.native_image/SelfDiagnosis.ni.dll"; else echo NI_NOT_READY; fi\n'
+        "echo '--- any *.ni.dll in app ---'\n"
+        'find /opt/usr/apps/com.samsung.SelfDiagnosis -name "*.ni.dll" 2>/dev/null | head || echo none\n'
+        "echo '--- /var/tmp/aot_log tail ---'\n"
+        'tail -15 /var/tmp/aot_log 2>/dev/null || echo "no aot_log"\n'
+        "echo '--- QH startup state (/tmp/quiet-home-state.txt) ---'\n"
+        'tail -8 /tmp/quiet-home-state.txt 2>/dev/null || echo "no QH state file"\n'
+        "echo 'CU6979 AOT STATUS COMPLETE'\n"
+    )
+
+
+def render_aot_help() -> str:
+    return _cu6979_guards() + (
+        "echo 'DOTNETTOOL HELP'\n"
+        "/usr/bin/dotnettool --help 2>&1 | head -50 || true\n"
+        "echo 'DOTNET-RUN-NI.SH'\n"
+        "cat /usr/bin/dotnet-run-ni.sh 2>/dev/null | head -60 || echo none\n"
+        "echo 'HOW FACTORY NI symlink/data dir looks (bin listing)'\n"
+        "ls -la /opt/usr/apps/com.samsung.SelfDiagnosis/bin | head -40\n"
+        "echo 'CU6979 AOT HELP COMPLETE'\n"
+    )
+
+
+def render_opt_candidates() -> str:
+    return _cu6979_guards() + (
+        "DB=/opt/dbspace/.pkgmgr_parser.db\n"
+        "echo 'OPT WRITABLE .NET uiapp CANDIDATES (host for persistent Full swap)'\n"
+        "while IFS='|' read -r app comp exe pkg atype; do\n"
+        '  [ -n "$exe" ] || continue\n'
+        '  case "$exe" in /opt/usr/apps/*.dll) : ;; *) continue;; esac\n'
+        '  [ "$comp" = uiapp ] || continue\n'
+        '  case "$atype" in *dotnet*) : ;; *) continue;; esac\n'
+        '  printf "CAND app=%s type=%s pkg=%s\\n  exe=%s\\n" "$app" "$atype" "$pkg" "$exe"\n'
+        '  sqlite3 -readonly -separator "|" "$DB" "SELECT \'  PKGINFO type=\'||package_type||\' preload=\'||package_preload||\' removable=\'||package_removable||\' system=\'||package_system FROM package_info WHERE package=\'$pkg\';" 2>/dev/null || true\n'
+        '  pkgroot=${exe%/bin/*}\n'
+        '  if [ -f "$pkgroot/author-signature.xml" ]; then echo "  SIG present"; else echo "  SIG absent"; fi\n'
+        '  if [ -w "$exe" ]; then echo "  DLL writable=yes"; else echo "  DLL writable=no"; fi\n'
+        '  d=$(dirname "$exe"); if [ -d "$d/.native_image" ]; then echo "  AOT present"; else echo "  AOT none"; fi\n'
+        "done < <(sqlite3 -readonly -separator '|' \"$DB\" \"SELECT app_id,component_type,app_exec,package,app_type FROM package_app_info WHERE app_disable='false' ORDER BY app_id;\")\n"
+        "echo 'CU6979 OPT CANDIDATES COMPLETE'\n"
+    )
+
+
+def render_keyfilter_audit() -> str:
+    return _cu6979_guards() + (
+        "DB=/opt/dbspace/.app-context.db\n"
+        "[[ -f $DB && ! -L $DB ]] || { echo 'app-context db missing or unsafe' >&2; exit 1; }\n"
+        "echo 'APP_CONTEXT TABLES'\n"
+        "sqlite3 -readonly \"$DB\" '.tables' 2>&1 || true\n"
+        "echo 'KEY_FILTER SCHEMA'\n"
+        "sqlite3 -readonly \"$DB\" '.schema key_filter' 2>&1 || echo 'schema unavailable'\n"
+        "echo 'KEY_FILTER ROWS'\n"
+        "sqlite3 -readonly -header \"$DB\" 'SELECT * FROM key_filter ORDER BY 1;' 2>&1 || echo 'rows unavailable'\n"
+        "echo 'CU6979 KEYFILTER AUDIT COMPLETE'\n"
+    )
+
+
+APPICON_IDS = (
+    "org.tizen.primevideo", "SrAoJxGQUf.ARD", "com.samsung.tv.aria-video",
+    "3KA0pm7a7V.TubiTV", "org.tizen.browser", "org.volt.apps",
+    "X1pKpFCiUu.PlutoTV", "rJyOSqC6Up.PPlusIntl", "rJeHak5zRg.Spotify",
+    "OGLLvqej7u.CrunchyrollWebApp", "org.tizen.netflix-app", "9Ur5IzDKqV.TizenYouTube",
+    "MCmYXNxgcu.DisneyPlus", "5b8c3eb16b.BeamCTVDev",
+)
+
+
+APPICON_MAP = (
+    ("org.tizen.primevideo", "prime-video"),
+    ("SrAoJxGQUf.ARD", "ard"),
+    ("com.samsung.tv.aria-video", "apple-tv"),
+    ("org.tizen.browser", "browser"),
+    ("org.volt.apps", "galaxy-store"),
+    ("rJyOSqC6Up.PPlusIntl", "paramount"),
+    ("rJeHak5zRg.Spotify", "spotify"),
+)
+
+
+def render_appicons_stage() -> str:
+    head = _cu6979_guards() + (
+        "STAGE=/home/owner/share/tmp/sdk_tools/cu6979-appicons\n"
+        "[[ -d /home/owner/share/tmp/sdk_tools && ! -L /home/owner/share/tmp/sdk_tools ]] || { echo 'staging base missing' >&2; exit 1; }\n"
+        'rm -rf "$STAGE"; mkdir -p "$STAGE"\n'
+        "resolve_copy() {\n"
+        '  app="$1"; dest="$2"\n'
+        '  pkg=$(sqlite3 -readonly /opt/dbspace/.pkgmgr_parser.db "SELECT package FROM package_app_info WHERE app_id=\'$app\';" 2>/dev/null)\n'
+        '  [ -n "$pkg" ] || { echo "SKIP $app (not installed)"; return 0; }\n'
+        '  icon=""\n'
+        '  for m in /usr/share/packages/$pkg.xml /opt/share/packages/$pkg.xml /opt/usr/share/packages/$pkg.xml; do\n'
+        '    if [ -f "$m" ]; then icon=$(grep -oE "<icon>[^<]*</icon>" "$m" | head -1 | sed "s/<[^>]*>//g"); [ -n "$icon" ] && break; fi\n'
+        '  done\n'
+        '  [ -n "$icon" ] || { echo "SKIP $app (no manifest icon)"; return 0; }\n'
+        '  src=""\n'
+        '  case "$icon" in\n'
+        '    /*) [ -f "$icon" ] && src="$icon";;\n'
+        '    *) for d in /opt/usr/apps/$pkg/shared/res /usr/apps/$pkg/shared/res; do [ -f "$d/$icon" ] && { src="$d/$icon"; break; }; done\n'
+        '       [ -n "$src" ] || src=$(find /opt/usr/apps/$pkg /usr/apps/$pkg -name "$icon" -type f 2>/dev/null | head -1 || true);;\n'
+        '  esac\n'
+        '  [ -n "$src" ] || { echo "SKIP $app (icon file not found: $icon)"; return 0; }\n'
+        '  cp "$src" "$STAGE/$dest.png" && echo "COPIED $app -> $dest.png ($src)"\n'
+        "}\n"
+    )
+    for app, dest in APPICON_MAP:
+        head += f'resolve_copy {app} {dest}\n'
+    head += (
+        'chmod -R a+rX "$STAGE"\n'
+        'cd "$STAGE"; files=$(ls *.png 2>/dev/null); [ -n "$files" ] || { echo "no icons copied" >&2; exit 1; }\n'
+        'tar -czf "$STAGE/icons.tgz" $files\n'
+        "printf 'ICONS_TGZ_SHA256 '; sha256sum \"$STAGE/icons.tgz\" | awk '{print $1}'\n"
+        "echo 'ICONS_B64_BEGIN'\n"
+        'base64 "$STAGE/icons.tgz" | tr -d \'\\n\'\n'
+        "printf '\\nICONS_B64_END\\n'\n"
+        "echo 'CU6979 APPICONS STAGE COMPLETE'\n"
+    )
+    return head
+
+
+def render_appicons_probe() -> str:
+    body = ["echo 'APP ICON DISCOVERY'"]
+    for app in APPICON_IDS:
+        body.append(f'A="{app}"')
+        body.append('pkg=$(sqlite3 -readonly /opt/dbspace/.pkgmgr_parser.db "SELECT package FROM package_app_info WHERE app_id=\'$A\';" 2>/dev/null)')
+        body.append('printf "APP %s pkg=%s icons=" "$A" "$pkg"')
+        body.append('ic=""')
+        body.append('for m in /usr/share/packages/$pkg.xml /opt/share/packages/$pkg.xml /opt/usr/share/packages/$pkg.xml; do [ -f "$m" ] && ic="$ic $(grep -oE "<icon>[^<]*</icon>" "$m" | sed "s/<[^>]*>//g" | tr "\\n" "," )"; done')
+        body.append('echo "$ic"')
+        body.append('for p in $(echo "$ic" | tr ", " "\\n"); do [ -f "$p" ] && { printf "  FILE "; stat -c "%s %n" "$p"; }; done')
+    return _cu6979_guards() + "\n".join(body) + "\necho 'CU6979 APPICONS PROBE COMPLETE'\n"
+
+
+def render_appdata(operation: str) -> str:
+    if operation not in {"show", "clear"}:
+        raise ValueError("cu6979-appdata operation must be show or clear")
+    f = "/opt/usr/home/owner/data/quiet-home-apps.json"
+    if operation == "show":
+        return _cu6979_guards() + (
+            f"F={f}\n"
+            'if [[ -f $F ]]; then echo "PRESENT $F"; echo "--- Asset lines ---"; grep -oE \'"Asset"[^,]*\' "$F" | head -30; else echo "ABSENT $F"; fi\n'
+            "echo 'CU6979 APPDATA SHOW COMPLETE'\n"
+        )
+    return _cu6979_guards() + (
+        f"F={f}\n"
+        'if [[ -f $F && ! -L $F ]]; then rm -f "$F" "$F".tmp* 2>/dev/null; echo "CLEARED $F"; else echo "ABSENT $F"; fi\n'
+        "echo 'CU6979 APPDATA CLEAR COMPLETE'\n"
+    )
+
+
+def render_launch(app_id: str) -> str:
+    if not app_id or not all(c.isalnum() or c in "._-" for c in app_id):
+        raise ValueError("cu6979-launch requires a valid --app-id")
+    return _cu6979_guards() + (
+        f"APP={app_id}\n"
+        'echo "LAUNCHING $APP"\n'
+        'app_launcher -s "$APP" 2>&1 || launch_app "$APP" 2>&1 || true\n'
+        'sleep 2\n'
+        'printf "RUNNING_STATE "; app_launcher -r "$APP" -u 5001 2>&1 || true\n'
+        "echo 'CU6979 LAUNCH COMPLETE'\n"
+    )
+
+
+PERSIST_HOST = "com.samsung.SelfDiagnosis"
+PERSIST_BIN = "/opt/usr/apps/com.samsung.SelfDiagnosis/bin"
+PERSIST_DLL = PERSIST_BIN + "/SelfDiagnosis.dll"
+PERSIST_RCFG = PERSIST_BIN + "/SelfDiagnosis.runtimeconfig.json"
+PERSIST_OPT = "/opt/usr/share/quiet-tizen"
+PERSIST_JOURNAL = "/opt/usr/share/quiet-tizen-cu6979/persist-01"
+
+
+def render_persist_install(operation: str, tgz_remote: str | None) -> str:
+    if operation not in {"apply", "restore", "status"}:
+        raise ValueError("cu6979-persist-install operation must be apply, restore or status")
+    head = _cu6979_guards() + (
+        f"BIN={PERSIST_BIN}\nDLL={PERSIST_DLL}\nRCFG={PERSIST_RCFG}\nOPT={PERSIST_OPT}\nJRN={PERSIST_JOURNAL}\n"
+        "KILL() { for p in /proc/[0-9]*; do grep -aq SelfDiagnosis.dll \"$p/cmdline\" 2>/dev/null && kill \"${p#/proc/}\" 2>/dev/null; done || true; }\n"
+    )
+    if operation == "status":
+        return head + (
+            'if [[ -f $JRN/original-SelfDiagnosis.dll ]]; then echo "JOURNAL present"; cat $JRN/original.sha256 2>/dev/null; else echo JOURNAL absent; fi\n'
+            'printf "ACTIVE_DLL_SHA "; sha256sum "$DLL" | awk \'{print $1}\'\n'
+            '[[ -d $BIN/.native_image.quiet-disabled ]] && echo "AOT moved aside" || echo "AOT not moved"\n'
+            "echo 'CU6979 PERSIST STATUS COMPLETE'\n"
+        )
+    if operation == "restore":
+        return head + (
+            '[[ -f $JRN/original-SelfDiagnosis.dll ]] || { echo "no persist journal; nothing to restore" >&2; exit 1; }\n'
+            'KILL; sleep 1\n'
+            'cp -p "$JRN/original-SelfDiagnosis.dll" "$DLL"\n'
+            '[[ -f $JRN/original-SelfDiagnosis.runtimeconfig.json ]] && cp -p "$JRN/original-SelfDiagnosis.runtimeconfig.json" "$RCFG" || true\n'
+            # restore AOT: remove ours (none) and move the factory one back
+            'rm -rf "$BIN/.native_image" 2>/dev/null || true\n'
+            '[[ -d $BIN/.native_image.quiet-disabled ]] && mv "$BIN/.native_image.quiet-disabled" "$BIN/.native_image" || true\n'
+            'lbl=$(sed -n \'s/.*access="\\([^"]*\\)".*/\\1/p\' "$JRN/original.smack" 2>/dev/null); [ -n "$lbl" ] && chsmack -a "$lbl" "$DLL" 2>/dev/null || true\n'
+            'if [[ -d $OPT && ! -L $OPT ]]; then rm -rf "$OPT"; fi\n'
+            'want=$(cat $JRN/original.sha256 2>/dev/null); have=$(sha256sum "$DLL" | awk \'{print $1}\')\n'
+            '[[ -n $want && $want == $have ]] && echo RESTORE_VERIFIED || { echo "RESTORE_DRIFT want=$want have=$have" >&2; exit 1; }\n'
+            "echo 'CU6979 PERSIST RESTORE COMPLETE'\n"
+        )
+    # apply
+    if not tgz_remote:
+        raise ValueError("apply requires a staged payload tarball path")
+    return head + (
+        f"TGZ={tgz_remote}\n"
+        '[[ -f $DLL && ! -L $DLL ]] || { echo "factory SelfDiagnosis.dll missing/unsafe" >&2; exit 1; }\n'
+        '[[ -w $DLL ]] || { echo "SelfDiagnosis.dll not writable" >&2; exit 1; }\n'
+        '[[ -f $TGZ ]] || { echo "payload tarball missing" >&2; exit 1; }\n'
+        # One-time backup of the factory assembly, runtimeconfig, AOT cache, SMACK label.
+        'mkdir -p "$JRN"\n'
+        'if [[ ! -f $JRN/original-SelfDiagnosis.dll ]]; then\n'
+        '  cp -p "$DLL" "$JRN/original-SelfDiagnosis.dll"\n'
+        '  sha256sum "$DLL" | awk \'{print $1}\' > "$JRN/original.sha256"\n'
+        '  chsmack "$DLL" > "$JRN/original.smack" 2>/dev/null || true\n'
+        '  [[ -f $RCFG ]] && cp -p "$RCFG" "$JRN/original-SelfDiagnosis.runtimeconfig.json" || true\n'
+        '  [[ -d $BIN/.native_image ]] && cp -a "$BIN/.native_image" "$JRN/original-native_image" 2>/dev/null || true\n'
+        '  echo "BACKUP_SAVED $JRN"\n'
+        'else echo "BACKUP_EXISTS $JRN (kept)"; fi\n'
+        'lbl=$(sed -n \'s/.*access="\\([^"]*\\)".*/\\1/p\' "$JRN/original.smack" 2>/dev/null); [ -n "$lbl" ] || lbl="_"\n'
+        'KILL; sleep 1\n'
+        # Stage QH payload + assets on rw /opt.
+        'rm -rf "$OPT"; mkdir -p "$OPT"\n'
+        'tar -xzf "$TGZ" -C "$OPT"\n'
+        '[[ -f $OPT/SelfDiagnosis.dll ]] || { echo "payload missing SelfDiagnosis.dll" >&2; exit 1; }\n'
+        '[[ -d $OPT/quiet-home ]] || { echo "payload missing quiet-home assets" >&2; exit 1; }\n'
+        'find "$OPT" -exec chsmack -a \'_\' {} + 2>/dev/null || true\n'
+        'chmod -R a+rX "$OPT"\n'
+        # Move the factory AOT image aside so OUR managed dll runs, then overwrite on disk.
+        # Keep an EMPTY .native_image dir (not absent): with prefer_dotnet_aot=true an
+        # absent dir makes the launcher stall attempting AOT; an empty dir makes it JIT
+        # cleanly — matching how demo-player (also prefer_dotnet_aot=true) behaved.
+        '[[ -d $BIN/.native_image && ! -e $BIN/.native_image.quiet-disabled ]] && mv "$BIN/.native_image" "$BIN/.native_image.quiet-disabled" || true\n'
+        'mkdir -p "$BIN/.native_image"; rm -rf "$BIN/.native_image"/* "$BIN/.native_image"/.[!.]* 2>/dev/null || true; chown 201:0 "$BIN/.native_image" 2>/dev/null || true; chmod 755 "$BIN/.native_image"\n'
+        'cp "$OPT/SelfDiagnosis.dll" "$DLL"\n'
+        '[[ -f $OPT/SelfDiagnosis.runtimeconfig.json && -f $RCFG ]] && cp "$OPT/SelfDiagnosis.runtimeconfig.json" "$RCFG" || true\n'
+        'chsmack -a "$lbl" "$DLL" 2>/dev/null || true\n'
+        'chmod 0644 "$DLL" "$RCFG" 2>/dev/null || true\n'
+        'printf "ACTIVE_DLL_SHA "; sha256sum "$DLL" | awk \'{print $1}\'\n'
+        'app_launcher -s com.samsung.SelfDiagnosis >/dev/null 2>&1 || launch_app com.samsung.SelfDiagnosis >/dev/null 2>&1 || true\n'
+        "echo 'CU6979 PERSIST INSTALL APPLY COMPLETE (on-disk, survives reboot)'\n"
+    )
+
+
+def render_run_probe(probe_dir: Path, probe_args: str | None = None) -> str:
+    probe_dir = Path(probe_dir)
+    tokens = []
+    for tok in (probe_args or "").split():
+        if not all(c.isalnum() or c in "._-" for c in tok):
+            raise ValueError("cu6979-run-probe: invalid probe argument")
+        tokens.append(tok)
+    assets = {}
+    for name in ("Probe.dll", "Probe.runtimeconfig.json"):
+        path = probe_dir / name
+        if not path.is_file() or path.is_symlink():
+            raise ValueError(f"cu6979-run-probe: missing probe asset {path}")
+        assets[name] = path.read_bytes()
+    lines = [
+        "set -euo pipefail",
+        "export PATH=/usr/sbin:/usr/bin:/sbin:/bin",
+        "[[ $(id -u) == 0 ]] || { echo 'UID 0 required' >&2; exit 1; }",
+        f"grep -Fxq 'BUILD_ID={BUILD}' /etc/os-release || {{ echo 'CU6979 build mismatch; no changes made' >&2; exit 1; }}",
+        f"[[ $(uname -m) == {ARCH} ]] || {{ echo 'CU6979 architecture mismatch; no changes made' >&2; exit 1; }}",
+        'stage=$(mktemp -d /tmp/samshush-cu6979-probe.XXXXXX)',
+        "trap 'rm -rf -- \"$stage\"' EXIT",
+    ]
+    for name, data in assets.items():
+        encoded = base64.b64encode(data).decode()
+        digest = hashlib.sha256(data).hexdigest()
+        lines.append(f'printf %s {encoded} | base64 -d > "$stage/{name}"')
+        lines.append(
+            f'[[ $(sha256sum "$stage/{name}" | cut -d " " -f 1) == {digest} ]] '
+            f'|| {{ echo "probe asset hash mismatch: {name}" >&2; exit 1; }}'
+        )
+    lines.append('cd "$stage"')
+    lines.append('echo CU6979_PROBE_BEGIN')
+    probe_cmd = '/usr/bin/dotnet "$stage/Probe.dll"'
+    if tokens:
+        probe_cmd += " " + " ".join(tokens)
+    lines.append(probe_cmd)
+    lines.append('echo CU6979_PROBE_END')
+    lines.append("echo 'CU6979 RUN-PROBE COMPLETE; temporary files removed on exit'")
+    return "\n".join(lines) + "\n"
+
+
 def render(action: str, operation: str | None, profile: dict, assets: Path) -> str:
     if action == "cu6979-boot-probe":
         return render_boot_probe()
@@ -612,6 +1783,86 @@ def render(action: str, operation: str | None, profile: dict, assets: Path) -> s
         if "@@" in script:
             raise ValueError("Unresolved CU6979 boot-audit placeholder")
         return script
+    if action == "cu6979-launcher-inventory":
+        script = LAUNCHER_INVENTORY
+        for token, value in {
+            "BUILD": BUILD,
+            "ARCH": ARCH,
+            "OWNER_UID": str(OWNER_UID),
+            "OWNER_GID": str(OWNER_GID),
+            "DB": DB,
+        }.items():
+            script = script.replace("@@" + token + "@@", value)
+        if "@@" in script:
+            raise ValueError("Unresolved CU6979 launcher-inventory placeholder")
+        return script
+    if action == "cu6979-host-probe":
+        app_id = operation or ""
+        if not app_id or not all(c.isalnum() or c in "._-" for c in app_id):
+            raise ValueError("cu6979-host-probe requires a valid --app-id")
+        script = HOST_PROBE
+        for token, value in {
+            "BUILD": BUILD,
+            "ARCH": ARCH,
+            "OWNER_UID": str(OWNER_UID),
+            "OWNER_GID": str(OWNER_GID),
+            "DB": DB,
+            "APP": app_id,
+        }.items():
+            script = script.replace("@@" + token + "@@", value)
+        if "@@" in script:
+            raise ValueError("Unresolved CU6979 host-probe placeholder")
+        return script
+    if action == "cu6979-framework-stage":
+        op = operation or "stage"
+        if op not in {"stage", "clean"}:
+            raise ValueError("cu6979-framework-stage operation must be stage or clean")
+        if op == "clean":
+            return _cu6979_guards() + (
+                f"DEST={FRAMEWORK_STAGE_DIR}\n"
+                'if [[ -d $DEST && ! -L $DEST ]]; then rm -rf "$DEST"; echo "REMOVED $DEST"; else echo "ABSENT $DEST"; fi\n'
+                "echo 'CU6979 FRAMEWORK CLEAN COMPLETE'\n"
+            )
+        names = " ".join(FRAMEWORK_ASSEMBLIES)
+        return _cu6979_guards() + (
+            "SRC=/usr/share/dotnet.tizen/framework\n"
+            f"DEST={FRAMEWORK_STAGE_DIR}\n"
+            "[[ -d /home/owner/share/tmp/sdk_tools && ! -L /home/owner/share/tmp/sdk_tools ]] || { echo 'SDK staging base missing or unsafe' >&2; exit 1; }\n"
+            'rm -rf "$DEST"; mkdir -p "$DEST"\n'
+            f"for name in {names}; do\n"
+            '  [[ -f $SRC/$name && ! -L $SRC/$name ]] || { echo "MISSING $SRC/$name" >&2; exit 1; }\n'
+            '  cp "$SRC/$name" "$DEST/$name"\n'
+            '  chmod 0644 "$DEST/$name"\n'
+            "  printf 'STAGED '; sha256sum \"$DEST/$name\"\n"
+            "done\n"
+            f'chown -R {OWNER_UID}:{OWNER_GID} "$DEST" 2>/dev/null || true\n'
+            f'tar -C "$DEST" -czf "$DEST/framework.tgz" {names}\n'
+            "printf 'FRAMEWORK_TGZ_SHA256 '; sha256sum \"$DEST/framework.tgz\" | awk '{print $1}'\n"
+            "echo 'FRAMEWORK_TGZ_B64_BEGIN'\n"
+            'base64 "$DEST/framework.tgz" | tr -d \'\\n\'\n'
+            "printf '\\nFRAMEWORK_TGZ_B64_END\\n'\n"
+            'echo "STAGE_DIR $DEST"\n'
+            "echo 'CU6979 FRAMEWORK STAGE COMPLETE'\n"
+        )
+    if action == "cu6979-framework-export":
+        try:
+            part = int(operation)
+        except (TypeError, ValueError):
+            raise ValueError("cu6979-framework-export requires an integer part index")
+        if part < 0 or part > 1000:
+            raise ValueError("cu6979-framework-export part out of range")
+        return _cu6979_guards() + (
+            f"TGZ={FRAMEWORK_STAGE_DIR}/framework.tgz\n"
+            "[[ -f $TGZ && ! -L $TGZ ]] || { echo 'staged tgz missing; run framework-stage stage first' >&2; exit 1; }\n"
+            "CHUNK=600000\n"
+            "printf 'TGZ_SIZE %s\\n' \"$(stat -c %s \"$TGZ\")\"\n"
+            "printf 'TGZ_SHA256 '; sha256sum \"$TGZ\" | awk '{print $1}'\n"
+            f"printf 'PART %s\\n' {part}\n"
+            "printf 'PART_B64_BEGIN\\n'\n"
+            f"dd if=\"$TGZ\" bs=$CHUNK skip={part} count=1 2>/dev/null | base64 | tr -d '\\n'\n"
+            "printf '\\nPART_B64_END\\n'\n"
+            "echo 'CU6979 FRAMEWORK EXPORT COMPLETE'\n"
+        )
     if action == "cu6979-optional-audit":
         apps = []
         units = []
