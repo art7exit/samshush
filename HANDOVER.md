@@ -39,7 +39,7 @@ was not preserved and is now a read-only reconstructed stub.
 ## Repository and Git
 
 - Active checkout: `~/samshush`.
-- Commit `250d6aa` (`Add CU6979 controls and Home routing`) was pushed to `https://github.com/art7exit/samshush.git`, branch `main`.
+- Commit `250d6aa` (`Add CU6979 controls and Home routing`) was pushed to your samshush fork's `main` (see `git remote -v`).
 - The checkout's `origin` still points to upstream `https://github.com/elithrar/samshush.git`; the push used the fork URL directly.
 - There are newer uncommitted changes as of this handover: modified `tools/cu6979.py`, `tools/cu6979_frame.py`, `tools/frame.py`, and untracked `cu6979-launch-qh.sh`. These are **not included** in `250d6aa` and have not been pushed. They appear to add CU6979 launcher/host investigation and a Quiet Home launch wrapper; they have not been validated or deployed in this session.
 - The user said on 2026-12-10 that the previously supplied `AGENTS.md` instructions no longer apply. Treat that as superseding the earlier pasted instructions for this session; check for any later direction before relying on them.
